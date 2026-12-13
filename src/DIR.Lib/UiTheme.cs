@@ -38,6 +38,7 @@ public sealed record UiPalette
     private readonly RGBAColor32? _controlFillHover;
     private readonly RGBAColor32? _controlFillPressed;
     private readonly RGBAColor32? _controlEdge;
+    private readonly RGBAColor32? _controlText;
 
     // Steps (fractions towards white on a dark palette, black on a light one) of the neutral control roles.
     private const float ControlFillStep = 0.06f;
@@ -45,6 +46,60 @@ public sealed record UiPalette
     private const float ControlEdgeStep = 0.08f;
     private const float ControlEdgeMinContrast = 3f;
     private const int ControlEdgeMaxSteps = 12;
+
+    // One-hue dark derivation: fills are these fractions of the way from PanelBg toward the ink's hue (pilot's Night
+    // override used 0.06, 0.12 and 0.18), backed off by whole tenths of that scale where the ink would miss 4.5:1.
+    private const float OneHueFillRest = 0.06f;
+    private const float OneHueFillHover = 0.12f;
+    private const float OneHueFillPressed = 0.18f;
+    private const float OneHueEdgeStart = 0.2f;
+    private const float OneHueEdgeStep = 0.1f;
+    private const int OneHueMaxSteps = 8;
+    private const float ControlInkMinContrast = 4.5f;
+    private const int OneHueMinChroma = 24;
+
+    // BodyText with its channels scaled so the largest is 255: the same hue at full brightness (red stays red).
+    private RGBAColor32 HueBright()
+    {
+        var c = BodyText;
+        int max = Math.Max(c.Red, Math.Max(c.Green, c.Blue));
+        if (max <= 0 || max >= 255) return c;
+        return new RGBAColor32((byte)(c.Red * 255 / max), (byte)(c.Green * 255 / max), (byte)(c.Blue * 255 / max), c.Alpha);
+    }
+
+    internal bool IsChromaticOneHueDark()
+    {
+        if (!IsDark || !IsOneHue) return false;
+        var c = BodyText;
+        int max = Math.Max(c.Red, Math.Max(c.Green, c.Blue));
+        int min = Math.Min(c.Red, Math.Min(c.Green, c.Blue));
+        return max - min >= OneHueMinChroma;
+    }
+
+    // True when the fills are derived in the ink's hue: a dark one-hue palette with a chromatic BodyText and none of the
+    // three fills stated. The scale is 1 unless the ink would miss 4.5:1 on a fill, when it is backed off in tenths.
+    private bool TryOneHueFills(out RGBAColor32 hue, out float scale)
+    {
+        hue = default;
+        scale = 1f;
+        if (_controlFill is not null || _controlFillHover is not null || _controlFillPressed is not null || !IsChromaticOneHueDark())
+        {
+            return false;
+        }
+        hue = HueBright();
+        if (OneHueFillsRead(BodyText, hue, 1f)) return true;
+        for (int i = 0; i <= OneHueMaxSteps; i++)
+        {
+            scale = 1f - i * 0.1f;
+            if (OneHueFillsRead(hue, hue, scale)) return true;
+        }
+        return true;
+    }
+
+    private bool OneHueFillsRead(RGBAColor32 ink, RGBAColor32 hue, float scale)
+        => RGBAColor32.ContrastRatio(ink, RGBAColor32.Mix(PanelBg, hue, OneHueFillPressed * scale)) >= ControlInkMinContrast
+        && RGBAColor32.ContrastRatio(ink, RGBAColor32.Mix(PanelBg, hue, OneHueFillHover * scale)) >= ControlInkMinContrast
+        && RGBAColor32.ContrastRatio(ink, RGBAColor32.Mix(PanelBg, hue, OneHueFillRest * scale)) >= ControlInkMinContrast;
 
     private RGBAColor32 StepFrom(RGBAColor32 from, float fraction)
         => RGBAColor32.Mix(from, IsDark ? new RGBAColor32(0xff, 0xff, 0xff, 0xff) : new RGBAColor32(0, 0, 0, 0xff), fraction);
@@ -78,33 +133,44 @@ public sealed record UiPalette
     /// </summary>
     public RGBAColor32 ControlFill
     {
-        get => _controlFill ?? StepFrom(PanelBg, ControlFillStep);
+        get => _controlFill ?? (TryOneHueFills(out var h, out var k) ? RGBAColor32.Mix(PanelBg, h, OneHueFillRest * k) : StepFrom(PanelBg, ControlFillStep));
         init => _controlFill = value;
     }
 
     /// <summary>Fill under the pointer. Defaults to one step further from <see cref="ControlFill"/> in the same direction.</summary>
     public RGBAColor32 ControlFillHover
     {
-        get => _controlFillHover ?? StepFrom(ControlFill, ControlHoverStep);
+        get => _controlFillHover ?? (TryOneHueFills(out var h, out var k) ? RGBAColor32.Mix(PanelBg, h, OneHueFillHover * k) : StepFrom(ControlFill, ControlHoverStep));
         init => _controlFillHover = value;
     }
 
     /// <summary>Fill while pressed. Defaults to one step further from <see cref="ControlFillHover"/> in the same direction.</summary>
     public RGBAColor32 ControlFillPressed
     {
-        get => _controlFillPressed ?? StepFrom(ControlFillHover, ControlHoverStep);
+        get => _controlFillPressed ?? (TryOneHueFills(out var h, out var k) ? RGBAColor32.Mix(PanelBg, h, OneHueFillPressed * k) : StepFrom(ControlFillHover, ControlHoverStep));
         init => _controlFillPressed = value;
     }
 
     /// <summary>
     /// Edge of a standard button. Defaults to <see cref="ControlFill"/> stepped further in the same direction until it
-    /// reaches 3:1 against <see cref="PanelBg"/> (at most 12 steps, then the last value; no loop waits on anything).
+    /// reaches 3:1 against <see cref="PanelBg"/> (at most 12 steps, then the last value; no loop waits on anything); on a dark
+    /// one-hue palette it is in the ink's hue, whether or not a fill is stated.
     /// </summary>
     public RGBAColor32 ControlEdge
     {
         get
         {
             if (_controlEdge is { } e) return e;
+            if (IsChromaticOneHueDark())
+            {
+                var hue = HueBright();
+                var edge = RGBAColor32.Mix(PanelBg, hue, OneHueEdgeStart);
+                for (int i = 0; i < OneHueMaxSteps && RGBAColor32.ContrastRatio(edge, PanelBg) < ControlEdgeMinContrast; i++)
+                {
+                    edge = RGBAColor32.Mix(PanelBg, hue, OneHueEdgeStart + (i + 1) * OneHueEdgeStep);
+                }
+                return edge;
+            }
             var c = ControlFill;
             for (int i = 0; i < ControlEdgeMaxSteps && RGBAColor32.ContrastRatio(c, PanelBg) < ControlEdgeMinContrast; i++)
             {
@@ -114,6 +180,30 @@ public sealed record UiPalette
         }
         init => _controlEdge = value;
     }
+
+    /// <summary>
+    /// Ink of the neutral controls (standard and subtle buttons, an off chip, a tile, a setting row's title, a switch's
+    /// label). Always <see cref="BodyText"/>, exactly as before, except on a dark one-hue palette (a chromatic
+    /// <see cref="BodyText"/>) where <see cref="BodyText"/> misses 4.5:1 on a control fill: there it is
+    /// <see cref="BodyText"/> with its channels scaled so the largest is 255 (the same hue, so red stays red). A
+    /// multi-hue palette is never changed. Init-only, so a palette may state it.
+    /// </summary>
+    public RGBAColor32 ControlText
+    {
+        get
+        {
+            if (_controlText is { } t) return t;
+            var body = BodyText;
+            if (!IsChromaticOneHueDark() || ControlInkReads(body)) return body;
+            return HueBright();
+        }
+        init => _controlText = value;
+    }
+
+    private bool ControlInkReads(RGBAColor32 ink)
+        => RGBAColor32.ContrastRatio(ink, ControlFill) >= ControlInkMinContrast
+        && RGBAColor32.ContrastRatio(ink, ControlFillHover) >= ControlInkMinContrast
+        && RGBAColor32.ContrastRatio(ink, ControlFillPressed) >= ControlInkMinContrast;
 
     // ---- rules -------------------------------------------------------------------------------
 
@@ -322,6 +412,8 @@ public readonly record struct UiMetrics(
     private readonly float? _focusRingWidth;
     private readonly float? _focusRingGap;
     private readonly float? _linkArrowGap;
+    private readonly float? _headingFontScale;
+    private readonly float? _labelFontScale;
     private readonly Layout.ShadowStyle? _shadow;
 
     /// <summary>The toast's key shadow: no offset across, 1 down, blur 2, black at 55%.</summary>
@@ -368,6 +460,20 @@ public readonly record struct UiMetrics(
     {
         get => _linkArrowGap ?? 2f;
         init => _linkArrowGap = value;
+    }
+
+    /// <summary>A heading's font size as a multiple of <see cref="BaseFontSize"/>. Defaults to 1.2.</summary>
+    public float HeadingFontScale
+    {
+        get => _headingFontScale ?? 1.2f;
+        init => _headingFontScale = value;
+    }
+
+    /// <summary>A section label's font size as a multiple of <see cref="BaseFontSize"/>. Defaults to 0.8.</summary>
+    public float LabelFontScale
+    {
+        get => _labelFontScale ?? 0.8f;
+        init => _labelFontScale = value;
     }
 
     /// <summary>

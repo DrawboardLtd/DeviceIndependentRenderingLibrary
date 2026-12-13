@@ -141,6 +141,12 @@ namespace DIR.Lib
     /// </summary>
     public abstract partial class PixelWidgetBase<TSurface>(Renderer<TSurface> renderer) : IPixelWidget
     {
+        private Action<InputModifier> PressNoting(HitResult hit, int ordinal, Action<InputModifier>? inner) => m =>
+        {
+            Ui.NotePressed(hit, ordinal);
+            inner?.Invoke(m);
+        };
+
         private readonly ClickableRegionTracker _tracker = new();
 
         // Scratch for MoveListCursor: the painted rows of the list the cursor is in, rebuilt per step.
@@ -731,9 +737,34 @@ namespace DIR.Lib
         /// </summary>
         protected void RegisterClickable(in ClickableRegion region)
         {
-            _tracker.Register(region);
-            Renderer.NoteRegion(region);
+            var r = region;
+            if (HitClip is { } hc)
+            {
+                // A region is trimmed to the caller's clip, and one wholly outside it is not registered, so
+                // what is clipped from the drawing cannot answer a press either.
+                var l = Math.Max(r.X, hc.X);
+                var t = Math.Max(r.Y, hc.Y);
+                var rr = Math.Min(r.X + r.Width, hc.X + hc.Width);
+                var b = Math.Min(r.Y + r.Height, hc.Y + hc.Height);
+                if (!(rr > l) || !(b > t)) return;
+                r = r with { X = l, Y = t, Width = rr - l, Height = b - t };
+            }
+            _tracker.Register(r);
+            Renderer.NoteRegion(r);
         }
+
+        /// <summary>
+        /// While set, every region registered is intersected with this rect (surface pixels) and dropped when
+        /// wholly outside it. A host sets it around a paint that it has also clipped with
+        /// <see cref="Renderer{TSurface}.PushClip"/>, so drawing and hit areas follow one rect. Null (the default)
+        /// leaves registration as it was.
+        /// <para>
+        /// Only click regions (what goes through <see cref="RegisterClickable(in ClickableRegion)"/>) are trimmed. A
+        /// drag capture that a press inside the rect began follows the pointer past it until release, and a scrolled
+        /// list keeps its scroll offset and kept extents whatever part of it the rect cuts; neither is clipped here.
+        /// </para>
+        /// </summary>
+        protected RectF32? HitClip { get; set; }
 
         /// <summary>Registers a region that only states a cursor -- a card, a bar -- with no action.</summary>
         protected void RegisterCursor(float x, float y, float w, float h, CursorKind cursor)
@@ -1286,6 +1317,9 @@ namespace DIR.Lib
                 // still has an emoji face. In practice they agree here, because the chain is BUILT from
                 // this same path.
                 EmojiFontPath = EmojiFontPath,
+                BoldFontPath = Ui.BoldFontPath,
+                MonoFontPath = Ui.MonoFontPath,
+                MonoBoldFontPath = Ui.MonoBoldFontPath,
             };
 
         /// <summary>
@@ -1347,6 +1381,14 @@ namespace DIR.Lib
             // trailing arrow underlines its text as the text itself does. LayoutDamage resolves it identically.
             var hitScopes = scratch.HitScopes;
 
+            // The enclosing ROWS, by depth: the nodes a hover-revealed node (Node.RevealsOnRowHover) answers to, those
+            // with a hit, a hover background or a selection. LayoutDamage resolves it identically.
+            var rowScopes = scratch.RowScopes;
+
+            // A hover-revealed node that is hidden this frame: its whole subtree is stepped over, as a closed
+            // popover's is (the room stays reserved, nothing is painted, captured or registered). -1 is "none".
+            var hiddenDepth = -1;
+
             // The nearest enclosing DISABLED node, and the background the dim is measured against, both
             // resolved by depth exactly as the link above is. Disabling reaches the subtree because that
             // is what a caller means by it: a row declared unavailable whose label stayed bright would be
@@ -1387,11 +1429,19 @@ namespace DIR.Lib
             Layout.Node.Overlay? modalOverlay = null;
             ModalClaim? modalClaim = null;
             var modalCardDepth = -1;
+            var modalTopDepth = -1;
 
             foreach (var arrangedNode in arranged)
             {
                 var (node, bounds) = arrangedNode;
-                if (node.DeclaredList is { } declaredList) _declaredLists.Add(declaredList);
+                // A pressed node shows its confirmation form in its own rect for a while (Node.PressConfirm), and stays shown
+                // where a row's hover would hide it.
+                var pressOrdinal = node is { PressConfirm: not null, Hit: { } ordinalHit } ? Ui.NextPressOrdinal(ordinalHit) : 0;
+                var confirming = node is { PressConfirm: { } confirmation, Hit: { } confirmHit }
+                    && Ui.NotePressConfirm(confirmHit, confirmation.Milliseconds, pressOrdinal);
+                if (confirming && node is Layout.Node.Leaf confirmLeaf) node = confirmLeaf with { Content = node.PressConfirm!.Form };
+                // A list inside a hover-revealed subtree that is hidden this frame is not a list on the frame (see below).
+                if (node.DeclaredList is { } declaredList && (hiddenDepth < 0 || arrangedNode.Depth <= hiddenDepth)) _declaredLists.Add(declaredList);
 
                 while (links.Count > 0 && links.Peek().Depth >= arrangedNode.Depth)
                 {
@@ -1401,6 +1451,11 @@ namespace DIR.Lib
                 while (hitScopes.Count > 0 && hitScopes.Peek().Depth >= arrangedNode.Depth)
                 {
                     hitScopes.Pop();
+                }
+
+                while (rowScopes.Count > 0 && rowScopes.Peek().Depth >= arrangedNode.Depth)
+                {
+                    rowScopes.Pop();
                 }
 
                 while (scrolls.Count > 0 && scrolls.Peek().Depth >= arrangedNode.Depth)
@@ -1487,6 +1542,40 @@ namespace DIR.Lib
                     continue;
                 }
 
+                if (modalClaim is { } endingClaim && modalTopDepth >= 0 && arrangedNode.Depth <= modalTopDepth)
+                {
+                    // Top's subtree ends here: what this widget registers from now on is painted after the modal.
+                    endingClaim.RegionEnd = _tracker.Regions.Length;
+                    endingClaim.NodeEnd = captured.Count;
+                    modalTopDepth = -1;
+                }
+
+                if (hiddenDepth >= 0 && arrangedNode.Depth <= hiddenDepth)
+                {
+                    hiddenDepth = -1;
+                }
+
+                if (hiddenDepth < 0 && node.RevealsOnRowHover)
+                {
+                    // Against the nearest enclosing row, else the node's own rect. Resolved before this node's own
+                    // scope is pushed below, so a revealed button that has a hit of its own answers to its ROW.
+                    var shown = rowScopes.Count > 0
+                        ? rowScopes.Peek().Selected
+                            || PointerWithin(rowScopes.Peek().Bounds, openPopoverDepth >= 0, rowScopes.Peek().Order)
+                        : PointerWithin(bounds, openPopoverDepth >= 0, int.MaxValue);
+                    if (!shown && !confirming)
+                    {
+                        hiddenDepth = arrangedNode.Depth;
+                        // The hidden root's own list was noted at the top of this iteration, before it was known hidden.
+                        if (node.DeclaredList is { } hiddenList) _declaredLists.Remove(hiddenList);
+                    }
+                }
+
+                if (hiddenDepth >= 0)
+                {
+                    continue;
+                }
+
                 if (modalDepth >= 0 && arrangedNode.Depth <= modalDepth)
                 {
                     modalDepth = -1;
@@ -1506,12 +1595,13 @@ namespace DIR.Lib
                     modalDepth = arrangedNode.Depth;
                     modalOverlay = declaredModal;
                 }
-                else if (modalOverlay is not null && modalClaim is null && ReferenceEquals(node, modalOverlay.Top))
+                else if (modalOverlay is not null && modalClaim is null && node.IsArrangedFormOf(modalOverlay.Top))
                 {
                     // Top begins here: everything this widget registers from now on is Top's. Noted before the
                     // node is captured or registers anything, so the counts are exactly what lay beneath.
                     modalClaim = Ui.NoteModalPainted(this, _tracker.Regions.Length, captured.Count,
                         new RectF32(bounds.X, bounds.Y, bounds.Width, bounds.Height), modalOverlay.OnDismiss);
+                    modalTopDepth = arrangedNode.Depth;
                     if (node is Layout.Node.Anchored)
                     {
                         modalCardDepth = arrangedNode.Depth + 1;
@@ -1530,6 +1620,11 @@ namespace DIR.Lib
                 // The node's place in the cycle's paint order, which a surface painted after it is compared against
                 // (WindowUiSettings.IsCoveredBySurface), and the surface's own note when it is one.
                 var paintOrder = Ui.NotePaintedNode();
+
+                if (node.Hit is not null || node.HoverBackground is not null || node.FocusHoverBackground is not null || node.IsSelected || node.IsHoverRow)
+                {
+                    rowScopes.Push((arrangedNode.Depth, bounds, node.IsSelected, paintOrder));
+                }
 
                 // The pointer owner is the popover's CONTENT rect, and it cannot be read off the Anchored
                 // node: ArrangeNode records every node against the rect it was GIVEN, so the Anchored node's
@@ -1566,6 +1661,20 @@ namespace DIR.Lib
 
                 var disabled = disabledDepth >= 0;
 
+                // A switch's knob that has just changed side is drawn part way between the two: the arrangement put it at
+                // its final side, the opposite side is the mirror of that about the track's centre, and the window's
+                // motion clock says how far along it is (and raises its moving flag while it is under way).
+                if (node.Knob is { } slide && hitScopes.Count > 0)
+                {
+                    var track = hitScopes.Peek().Bounds;
+                    var progress = Ui.NoteKnob(slide.Switch, slide.On, slide.Locked);
+                    if (progress < 1f)
+                    {
+                        var otherX = track.X + (track.X + track.Width) - (bounds.X + bounds.Width);
+                        bounds = new Rect<float>(otherX + (bounds.X - otherX) * progress, bounds.Y, bounds.Width, bounds.Height);
+                    }
+                }
+
                 // CornerRadius is in design units like every other chrome measure, so it scales with DPI —
                 // through the context's axis-free mapping, the same one that resolved it at measure time.
                 var radius = ctx.ToSurface(node.CornerRadius);
@@ -1574,10 +1683,16 @@ namespace DIR.Lib
                 // what the pointer is over are the same rectangle by construction -- the guarantee the
                 // click region below already has. A node with no HoverBackground, or a host that sets no
                 // Pointer, paints exactly as it did before.
-                // Pressed outranks hover, hover outranks focus, and a disabled node shows neither pressed nor hover.
+                // Order: pressed, then a hovered cursor row (FocusHoverBackground, else FocusBackground), then hover,
+                // then focus. A disabled node shows none of pressed, focus-hover or hover.
                 var nodeFill = !disabled && node.PressedBackground is { } pressed
                         && PressedWithin(bounds, openPopoverDepth >= 0, paintOrder) ? pressed
+                    : !disabled && (node.FocusHoverBackground ?? node.FocusBackground) is { } focusHover
+                        && CursorIsOn(node.Hit) && PointerWithin(bounds, openPopoverDepth >= 0, paintOrder) ? focusHover
                     : !disabled && node.HoverBackground is { } hover && PointerWithin(bounds, openPopoverDepth >= 0, paintOrder) ? hover
+                    // A part of a control lights with the nearest enclosing hit (a knob with its track).
+                    : !disabled && node.HitHoverBackground is { } partHover && hitScopes.Count > 0
+                        && PointerWithin(hitScopes.Peek().Bounds, openPopoverDepth >= 0, paintOrder) ? partHover
                     // And the keyboard's own position, resolved against the node's HIT rather than
                     // against a rect -- the row already says which list and index it is.
                     : node.FocusBackground is { } focus && CursorIsOn(node.Hit) ? focus
@@ -1610,8 +1725,9 @@ namespace DIR.Lib
 
                 // The border strokes over the background, in the width the engine reserved (through the same
                 // MapExtent mapping, so stroke and reservation agree to the pixel). Hover, focus and disabled
-                // never change it. A transparent colour reserves room and paints nothing.
-                if (node.BorderStyle is { Color.Alpha: > 0 } border)
+                // never change it. A transparent colour reserves room and paints nothing. A border the arrangement gave
+                // back to the children (a cell grid's one-row ring, never a pixel context) is not drawn.
+                if (node.BorderStyle is { Color.Alpha: > 0 } border && !arrangedNode.BorderDropped)
                 {
                     var inset = Layout.Engine.BorderInsets(ctx, node);
                     var strokeWidth = (int)MathF.Round(MathF.Max(MathF.Max(inset.Left, inset.Right), MathF.Max(inset.Top, inset.Bottom)));
@@ -1623,10 +1739,70 @@ namespace DIR.Lib
                     }
                 }
 
+                // A wrap's per-line bar sits over its own fill and border and under every child (children come later in
+                // the arranged list). Fill, then the edge inside the rect.
+                if (node is Layout.Node.Wrap { LineBar: { } lineBar } && !arrangedNode.LineBars.IsDefaultOrEmpty)
+                {
+                    var barRadius = ctx.ToSurface(lineBar.Radius);
+                    var edgeWidth = lineBar.EdgeWidth > 0f ? (int)MathF.Max(1f, MathF.Round(ctx.ToSurface(lineBar.EdgeWidth))) : 0;
+                    var endOutset = lineBar.EndOutset > 0f ? MathF.Round(ctx.ToSurface(lineBar.EndOutset)) : 0f;
+                    var horizontalBar = ((Layout.Node.Wrap)node).Axis == Layout.Axis.Horizontal;
+                    // What is drawn over the bar dims toward the bar's fill, not toward the page behind the wrap (R1.2).
+                    if (lineBar.Fill.Alpha > 0)
+                    {
+                        backgrounds.Push((arrangedNode.Depth, lineBar.Fill));
+                    }
+
+                    foreach (var line in arrangedNode.LineBars)
+                    {
+                        var lb = line;
+                        if (endOutset > 0f)
+                        {
+                            lb = horizontalBar
+                                ? new Rect<float>(lb.X - endOutset, lb.Y, lb.Width + 2f * endOutset, lb.Height)
+                                : new Rect<float>(lb.X, lb.Y - endOutset, lb.Width, lb.Height + 2f * endOutset);
+                        }
+
+                        if (lb.Width <= 0 || lb.Height <= 0)
+                        {
+                            continue;
+                        }
+
+                        if (lineBar.Fill.Alpha > 0)
+                        {
+                            FillRect(lb.X, lb.Y, lb.Width, lb.Height, lineBar.Fill, barRadius);
+                        }
+
+                        if (edgeWidth > 0 && lineBar.Edge.Alpha > 0)
+                        {
+                            Renderer.DrawBorder(new RectInt(new PointInt((int)(lb.X + lb.Width), (int)(lb.Y + lb.Height)),
+                                new PointInt((int)lb.X, (int)lb.Y)), lineBar.Edge, edgeWidth, barRadius, Layout.BorderSides.All);
+                        }
+                    }
+                }
+
+                // Dividers between neighbours on one line, over the bar's fill and under the items.
+                if (node is Layout.Node.Wrap { LineBar: { DividerWidth: > 0f } divBar } && divBar.Divider.Alpha > 0 && !arrangedNode.LineJoints.IsDefaultOrEmpty)
+                {
+                    var dw = (int)MathF.Max(1f, MathF.Round(ctx.ToSurface(divBar.DividerWidth)));
+                    foreach (var joint in arrangedNode.LineJoints)
+                    {
+                        if (joint.Height > 0)
+                        {
+                            FillRect(joint.X - dw / 2f, joint.Y, dw, joint.Height, divBar.Divider, 0);
+                        }
+                    }
+                }
+
                 // The focus ring strokes OUTSIDE the edge, after the border so nothing of the node covers it, and takes
                 // no layout space. Only while the list cursor is on the node's hit, never for a disabled node.
-                if (!disabled && node.FocusRing is { Color.Alpha: > 0, Width: > 0f } ring && node.Hit is { } ringHit
-                    && CursorIsOn(ringHit) && bounds.Width > 0 && bounds.Height > 0)
+                // A container that declares a list rings while that list holds the keyboard (Ui.KeyboardListId), so a
+                // control made of several rows (a segmented control) rings as one.
+                if (!disabled && node.FocusRing is { Color.Alpha: > 0, Width: > 0f } ring
+                    && ((node.Hit is { } ringHit && CursorIsOn(ringHit))
+                        || (node.DeclaredList is { } ringList && Ui.KeyboardListId is { } kbd
+                            && string.Equals(kbd, ringList.ListId, StringComparison.Ordinal)))
+                    && bounds.Width > 0 && bounds.Height > 0)
                 {
                     var ringWidth = MathF.Max(1f, MathF.Round(ctx.ToSurface(ring.Width)));
                     // The gap (Offset) leaves the page showing between edge and ring, so the ring reads on a control
@@ -1664,7 +1840,7 @@ namespace DIR.Lib
                 var viewBounds = bounds;
                 if (node.Scroll is not null && node.BorderStyle is not null)
                 {
-                    var vi = Layout.Engine.BorderInsets(ctx, node);
+                    var vi = Layout.Engine.ArrangedBorderInsets(ctx, node, bounds.Width, bounds.Height, out _);
                     if (vi.Any)
                     {
                         viewBounds = new Rect<float>(bounds.X + vi.Left, bounds.Y + vi.Top,
@@ -1713,7 +1889,7 @@ namespace DIR.Lib
 
                     RegisterClickable(new ClickableRegion(
                         region.X, region.Y, region.Width, region.Height, hit,
-                        disabled ? null : node.OnClick, cursor)
+                        disabled ? null : node.PressConfirm is not null ? PressNoting(hit, pressOrdinal, node.OnClick) : node.OnClick, cursor)
                     {
                         OnPress = disabled ? null : node.OnPress,
                         OnActivate = disabled ? null : node.OnActivate,
@@ -1781,9 +1957,23 @@ namespace DIR.Lib
                             // whichever surface sizes happened not to fit. The engine owns the rect; only
                             // the run knows which half of itself carries the meaning, which is why the
                             // policy travels with the run rather than living here.
-                            var (value, fontSize) = TextFit.ForWidth(
-                                Renderer, text.Value, fp, ctx.Fallback,
-                                text.FontSize * ctx.FontScale, bounds.Width, text.Trim);
+                            //
+                            // The run's own face and weight, resolved by the context that measured it. A run in
+                            // another face than the regular one is fitted and drawn with that face alone: the
+                            // fallback chain is built around the regular face, as the measure already assumed.
+                            var runPath = ctx.ResolveFontPath(text.Face, text.Weight);
+                            var runFallback = ReferenceEquals(runPath, fp) ? ctx.Fallback : null;
+                            //
+                            // A rect 0 or less wide is no room, not "unconstrained" (TextFit.ForLayoutRect, #345):
+                            // under End, Start, Middle and Shrink nothing is drawn, and a cut that is only an
+                            // ellipsis wider than the rect is not drawn either, since it would spill onto the
+                            // neighbour. None still overhangs, a single character is drawn whole, and Shrink at
+                            // a positive width stops at its floor.
+                            var (fitted, fontSize) = TextFit.ForLayoutRect(
+                                Renderer, text.Value, runPath, runFallback,
+                                text.FontSize * ctx.FontScale, bounds.Width, text.Trim,
+                                zeroIsNoRoom: node.Width.UpToContent);
+                            var value = fitted ?? "";
                             //
                             // Text under a LinkHit goes out as a selectable run carrying an Href, which is
                             // how a DOM host gets a real <a href> (new-tab, open, copy-link handled by the
@@ -1798,16 +1988,20 @@ namespace DIR.Lib
                             // also a link goes out with a null Href, which is a plain span rather than an
                             // anchor -- the two declarations compose, and neither implies the other.
                             var runColor = disabled ? DimTowards(text.Color, behind) : text.Color;
-                            if (links.Count > 0 || text.Selectable)
+                            if (fitted is null)
                             {
-                                DrawSelectableText(value, fp, ctx.Fallback,
+                                // Nothing drawn, and no span for a DOM host either.
+                            }
+                            else if (links.Count > 0 || text.Selectable)
+                            {
+                                DrawSelectableText(value, runPath, runFallback,
                                     bounds.X, bounds.Y, bounds.Width, bounds.Height,
                                     fontSize, runColor, text.HAlign, text.VAlign,
                                     links.Count > 0 ? links.Peek().Url : null);
                             }
                             else
                             {
-                                DrawText(value.AsSpan(), fp, ctx.Fallback,
+                                DrawText(value.AsSpan(), runPath, runFallback,
                                     bounds.X, bounds.Y, bounds.Width, bounds.Height,
                                     fontSize, runColor, text.HAlign, text.VAlign);
                             }
@@ -1817,7 +2011,7 @@ namespace DIR.Lib
                                 && PointerWithin(hitScopes.Count > 0 ? hitScopes.Peek().Bounds : bounds,
                                     openPopoverDepth >= 0, paintOrder))
                             {
-                                var run = Renderer.MeasureText(value.AsSpan(), fp, fontSize);
+                                var run = Renderer.MeasureText(value.AsSpan(), runPath, fontSize);
                                 var runW = MathF.Min(run.Width, bounds.Width);
                                 var runX = text.HAlign switch
                                 {
@@ -1839,6 +2033,44 @@ namespace DIR.Lib
                         case Layout.Content.Box box when box.Color.Alpha > 0:
                             FillRect(bounds.X, bounds.Y, bounds.Width, bounds.Height, box.Color, radius);
                             break;
+                        case Layout.Content.Image picture when bounds.Width > 0f && bounds.Height > 0f:
+                        {
+                            // Placed by fit in the content rect. A vector picture is rasterised at the placed size, up to the
+                            // raster cap (kept per size by its VectorIcon), a bitmap is scaled by the renderer. Cover overflows the rect,
+                            // so it is drawn inside a clip of the rect; the other fits stay inside and need none.
+                            var placed = Layout.ImagePlacement.Place(picture.Fit, picture.Source.Width, picture.Source.Height,
+                                new RectF32(bounds.X, bounds.Y, bounds.Width, bounds.Height));
+                            // The placed rect stays in float until it is known to fit an int: a leaf declared
+                            // 100000 wide must neither wrap round nor be rasterised at that size.
+                            if (!(placed.Width >= 0.5f) || !(placed.Height >= 0.5f)) break;
+                            if (!(MathF.Abs(placed.X) + placed.Width < MaxImageExtent)
+                                || !(MathF.Abs(placed.Y) + placed.Height < MaxImageExtent)) break;
+                            var pw = (int)MathF.Round(placed.Width);
+                            var ph = (int)MathF.Round(placed.Height);
+                            if (pw <= 0 || ph <= 0) break;
+                            // A drawing is rasterised at most at ImageRasterSurfaces times the surface's longer
+                            // side (uniformly scaled down past it) and the renderer scales those pixels to the placed
+                            // rect, so the cost of a vector picture follows the surface, not what the document declares.
+                            // The allowance keeps a Cover overflow or a picture under a scrolled viewport sharp at the
+                            // usual few-fold overshoot; only a far larger one is upscaled (nearest sample). A bitmap
+                            // ignores the size.
+                            var (rw, rh) = RasterSize(pw, ph,
+                                Math.Max(1L, Math.Max((long)Renderer.Width, Renderer.Height)) * ImageRasterSurfaces);
+                            var pixels = picture.Source.Pixels(rw, rh);
+                            var dx = (int)MathF.Round(placed.X);
+                            var dy = (int)MathF.Round(placed.Y);
+                            var clipped = picture.Fit == Layout.ImageFit.Cover;
+                            if (clipped) PushClip(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+                            try
+                            {
+                                Renderer.DrawImage(pixels, new RectInt(new PointInt(dx + pw, dy + ph), new PointInt(dx, dy)));
+                            }
+                            finally
+                            {
+                                if (clipped) PopClip();
+                            }
+                            break;
+                        }
                         case Layout.Content.Icon icon:
                             // Draw at the size the icon DECLARES, centred, rather than filling whatever rect
                             // it was arranged into. Size was previously consulted only at measure time, which
@@ -1972,6 +2204,7 @@ namespace DIR.Lib
         {
             public readonly Stack<(int Depth, string Url)> Links = new();
             public readonly Stack<(int Depth, Rect<float> Bounds)> HitScopes = new();
+            public readonly Stack<(int Depth, Rect<float> Bounds, bool Selected, int Order)> RowScopes = new();
             public readonly Stack<(int Depth, RGBAColor32 Color)> Backgrounds = new();
             public readonly Stack<(int Depth, ListScrollController Scroll, RectF32 Clip)> Scrolls = new();
 
@@ -1979,6 +2212,7 @@ namespace DIR.Lib
             {
                 Links.Clear();
                 HitScopes.Clear();
+                RowScopes.Clear();
                 Backgrounds.Clear();
                 Scrolls.Clear();
             }
@@ -1999,6 +2233,24 @@ namespace DIR.Lib
                 RegisterClickable(bar.X, bar.Y, bar.Width, bar.Height, new HitResult.ChromeHit(),
                     cursor: CursorKind.Default, onPress: scroll.BeginScrollBarPress);
             }
+        }
+
+        /// <summary>The farthest from the origin, in surface pixels, a placed image may reach and still be drawn.</summary>
+        private const float MaxImageExtent = 1 << 24;
+
+        /// <summary>How many surface-lengths a drawing may be rasterised at before it is scaled down.</summary>
+        private const long ImageRasterSurfaces = 4;
+
+        /// <summary>
+        /// The size to rasterise a picture placed <paramref name="width"/> x <paramref name="height"/> pixels at: the
+        /// placed size, scaled down uniformly (at least 1 a side) when either side is over <paramref name="cap"/>.
+        /// </summary>
+        internal static (int Width, int Height) RasterSize(int width, int height, long cap)
+        {
+            var longer = Math.Max(width, height);
+            if (longer <= cap) return (width, height);
+            var k = (double)cap / longer;
+            return (Math.Max(1, (int)(width * k)), Math.Max(1, (int)(height * k)));
         }
 
         /// <summary>Whether an arranged rect shows at all inside a scrolled node's viewport.</summary>

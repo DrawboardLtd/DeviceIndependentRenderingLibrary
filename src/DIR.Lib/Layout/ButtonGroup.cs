@@ -19,7 +19,7 @@ public readonly record struct ButtonGroupOption<T>(T Value, string? Label = null
     public string? DisabledReason { get; init; }
 
     /// <summary>A key that chooses this segment, matched against the painted tree like any node's shortcut
-    /// (<see cref="Node.WithShortcut(KeyChord)"/>). Used by <see cref="Builder.Segmented{T}"/>.</summary>
+    /// (<see cref="Node.WithShortcut(KeyChord)"/>). Used by <see cref="Builder.Segmented{T}(ReadOnlySpan{ButtonGroupOption{T}}, T, Action{T}, UiTheme, ListCursor, string, float)"/>.</summary>
     public KeyChord? Shortcut { get; init; }
 
     /// <summary>Hover text for an enabled segment.</summary>
@@ -33,6 +33,26 @@ public readonly record struct ButtonGroupOption<T>(T Value, string? Label = null
     /// <summary>The background this segment takes under the pointer instead of the style's
     /// <see cref="ButtonGroupStyle.HoverFill"/>: the lit form of its own <see cref="Fill"/>.</summary>
     public RGBAColor32? HoverFill { get; init; }
+
+    /// <summary>The text and icon colour of THIS segment instead of the look's, selected or not, drawn exactly as
+    /// stated (no contrast is enforced, the caller owns it), beside <see cref="Fill"/> and <see cref="HoverFill"/>.
+    /// It wins over <see cref="Dim"/>, and over a locked bar's dimming too, so a locked bar can show one segment in its own ink.</summary>
+    public RGBAColor32? Ink { get; init; }
+
+    /// <summary>Draws this segment's ink dimmer while it stays pressable (no <see cref="DisabledReason"/>, no
+    /// disabled cursor): a choice that is not reachable right now, say. In the Accent look the dim ink keeps 4.5:1 on the
+    /// segment's rest, hover and pressed fills; in Neutral it keeps 4.5:1 on the rest fill only (the hover reads lower, because
+    /// the palette's own DimText already misses 4.5:1 on it). A chosen segment keeps its chosen ink. Colour never carries meaning alone, so
+    /// the words (label or tooltip) must still say why. <see cref="Builder.Segmented{T}(ReadOnlySpan{ButtonGroupOption{T}}, T, Action{T}, UiTheme, ListCursor, string, float)"/>
+    /// honours it in every look and form; <see cref="Builder.ButtonGroup{T}"/> honours <see cref="Ink"/> only and
+    /// leaves Dim to Segmented, since its style carries no fill to measure a dim ink against.</summary>
+    public bool Dim { get; init; }
+
+    /// <summary>Text measured instead of <see cref="Label"/> when the group sizes its segments
+    /// (<see cref="ButtonGroupStyle.EqualToWidest"/>), exactly as <c>Content.Text.WidthSample</c>: for a
+    /// segment whose word changes, so the group never moves. The label is still what is drawn. It decides
+    /// nothing under the equal share or a fixed <see cref="ButtonGroupStyle.SegmentWidth"/>.</summary>
+    public string? WidthSample { get; init; }
 }
 
 /// <summary>
@@ -61,9 +81,23 @@ public readonly record struct ButtonGroupStyle(
     public float CornerRadius { get; init; }
 
     /// <summary>How much of the row's height a segment's background fills, centred: 1 fills it, 0.7 draws
-    /// an inset pill. The press still covers the whole height, so an inset look costs no hit area.</summary>
+    /// an inset pill. The press still covers the whole height, so an inset look costs no hit area. The pill is
+    /// never shorter than its label's font size, so a row too short for the fraction (one terminal row) gives
+    /// the label the row rather than to the inset. The floor is the builder's <c>fontSize</c> in design units, applied as the star's
+    /// Min clamp, which goes through <c>ToSurfaceX</c>/<c>ToSurfaceY</c> (plain rounding), not <c>MapExtent</c>: a cell-authored tree (one design unit a cell) passes a <c>fontSize</c> in rows, and a size
+    /// that maps to 0 surface units gets no floor. A band shorter than the label grows to it.</summary>
     public float InsetFraction { get; init; } = 1f;
 
     /// <summary>A fixed width per segment in design units, or null to share the row equally.</summary>
     public float? SegmentWidth { get; init; }
+
+    /// <summary>When true, every segment is as wide as the widest option's measured content (its
+    /// <see cref="ButtonGroupOption{T}.WidthSample"/>, else its label, else its icon) plus
+    /// <see cref="SegmentPadding"/> either side, so the group has an intrinsic width and sits at Auto width in
+    /// its row. A disabled option counts toward the widest. A set <see cref="SegmentWidth"/> wins over this.</summary>
+    public bool EqualToWidest { get; init; }
+
+    /// <summary>Design units of padding either side of each segment's content, inside the segment's fill.
+    /// Default 0, which leaves a group that does not set it unchanged.</summary>
+    public float SegmentPadding { get; init; }
 }

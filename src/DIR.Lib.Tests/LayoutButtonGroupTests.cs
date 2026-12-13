@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Immutable;
 using System.Linq;
 using DIR.Lib;
@@ -138,6 +139,85 @@ public class LayoutButtonGroupTests
         regions[1].Height.ShouldBe(30f, 0.5f, "the press covers the full row, not only the pill");
     }
 
+    // On a grid of whole rows (a terminal: 8x16 design units a cell) a one-row inset segment split 1/8, 3/4, 1/8 floored
+    // its face to no row and gave the row to the bottom spacer: pilot's Flights view switch drew blank cells (pilot #1071).
+    // The face keeps the row; a taller segment keeps its inset, and the pixel pill is unchanged.
+    private sealed class CellCtx : Layout.IMeasureContext<int>
+    {
+        public Layout.Size<int> MeasureText(ReadOnlySpan<char> text, float fontSize) => new(text.Length, 1);
+        public int ToSurface(float designUnits) => (int)MathF.Round(designUnits);
+        public int ToSurfaceX(float designUnits) => (int)MathF.Round(designUnits / 8f);
+        public int ToSurfaceY(float designUnits) => (int)MathF.Round(designUnits / 16f);
+    }
+
+    // Design units one to one, as pixels at scale 1.
+    private sealed class UnitCtx : Layout.IMeasureContext<float>
+    {
+        public Layout.Size<float> MeasureText(ReadOnlySpan<char> text, float fontSize) => new(text.Length * 7f, fontSize);
+        public float ToSurface(float designUnits) => designUnits;
+        public float ToSurfaceX(float designUnits) => designUnits;
+        public float ToSurfaceY(float designUnits) => designUnits;
+    }
+
+    private static Rect<int> LabelOnCells(Layout.Node group, int rows, string label) =>
+        Layout.Engine.Arrange(group, new Rect<int>(0, 0, 60, rows), new CellCtx())
+            .Single(a => a.Node is Layout.Node.Leaf { Content: Layout.Content.Text { Value: var text } } && text == label).Bounds;
+
+    [Theory]
+    [InlineData(0.75f)]
+    [InlineData(0.6f)]
+    public void AnInsetSegmentOneRowHighOnACellGridGivesTheRowToItsLabel(float inset)
+    {
+        var group = Layout.Builder.ButtonGroup<Side>(Options(), Side.Mount, _ => { }, Style with { InsetFraction = inset });
+
+        LabelOnCells(group, 1, "Mount").Height.ShouldBe(1, "the label's face holds the one row");
+        LabelOnCells(group, 1, "Profile").Height.ShouldBe(1);
+    }
+
+    // Pilot's Flights view switch is built from icon faces.
+    [Theory]
+    [InlineData(0.75f)]
+    [InlineData(0.6f)]
+    public void AnInsetIconSegmentOneRowHighOnACellGridGivesTheRowToItsIcon(float inset)
+    {
+        Layout.ButtonGroupOption<Side>[] options =
+        [
+            new(Side.Mount, Icon: Layout.IconKind.Check),
+            new(Side.Profile, Icon: Layout.IconKind.Grid),
+        ];
+        var group = Layout.Builder.ButtonGroup<Side>(options, Side.Mount, _ => { }, Style with { InsetFraction = inset });
+
+        var icons = Layout.Engine.Arrange(group, new Rect<int>(0, 0, 60, 1), new CellCtx())
+            .Where(a => a.Node is Layout.Node.Leaf { Content: Layout.Content.Icon }).ToList();
+
+        icons.Count.ShouldBe(2);
+        icons.ShouldAllBe(a => a.Bounds.Height == 1, "the icon's face holds the one row");
+    }
+
+    [Fact]
+    public void AnInsetSegmentShorterThanItsLabelGrowsToTheLabelOnAPixelRow()
+    {
+        var group = Layout.Builder.ButtonGroup<Side>(Options(), Side.Mount, _ => { }, Style with { InsetFraction = 0.5f });
+
+        // Half of 20 units is 10, under the 14-unit label: the pill grows to the label.
+        var pill = Layout.Engine.Arrange(group.RowH(20f), new Rect<float>(0, 0, 300, 20), new UnitCtx())
+            .Single(a => a.Node is Layout.Node.Leaf { Content: Layout.Content.Text { Value: "Mount" } }).Bounds;
+        pill.Height.ShouldBe(14f, 0.5f);
+    }
+
+    [Fact]
+    public void AnInsetSegmentTallerThanItsLabelKeepsItsInsetOnBothGrids()
+    {
+        var group = Layout.Builder.ButtonGroup<Side>(Options(), Side.Mount, _ => { }, Style with { InsetFraction = 0.6f });
+
+        // Four rows on the cell grid: the band is 0.6 of them, its spacers still there.
+        LabelOnCells(group, 4, "Mount").Height.ShouldBe(3, "the face keeps its 0.6 band, rounded to whole rows");
+        // The 30-unit pixel row: the pill is 0.6 of it (18 units), taller than its 14-unit label, so the Min moves nothing.
+        var pill = Layout.Engine.Arrange(group.RowH(30f), new Rect<float>(0, 0, 300, 30), new UnitCtx())
+            .Single(a => a.Node is Layout.Node.Leaf { Content: Layout.Content.Text { Value: "Mount" } }).Bounds;
+        pill.Height.ShouldBe(18f, 0.5f);
+    }
+
     // A group with nowhere to send a choice is a DISPLAY: nothing registers, so a press reaches the row
     // behind it. Distinct from disabling every segment, which would swallow that press.
     [Fact]
@@ -170,5 +250,178 @@ public class LayoutButtonGroupTests
         var (_, regions) = Paint(Layout.Builder.ButtonGroup<Side>(options, Side.Mount, _ => { }, Style));
 
         regions.Select(r => ((HitResult.ButtonHit)r.Result).Action).ShouldBe(["Mount", "Profile"]);
+    }
+
+    // ---- EqualToWidest ----
+
+    private sealed class EqFloatCtx : Layout.IMeasureContext<float>
+    {
+        public Layout.Size<float> MeasureText(ReadOnlySpan<char> text, float fontSize) => new(text.Length * 8f, 14f);
+        public float ToSurface(float designUnits) => designUnits;
+        public float ToSurfaceX(float designUnits) => designUnits;
+        public float ToSurfaceY(float designUnits) => designUnits;
+    }
+
+    private sealed class EqCellCtx : Layout.IMeasureContext<int>
+    {
+        public Layout.Size<int> MeasureText(ReadOnlySpan<char> text, float fontSize) => new(text.Length, 1);
+        public int ToSurface(float designUnits) => (int)MathF.Round(designUnits);
+        public int ToSurfaceX(float designUnits) => (int)MathF.Round(designUnits / 8f);
+        public int ToSurfaceY(float designUnits) => (int)MathF.Round(designUnits / 16f);
+    }
+
+    private static Layout.ButtonGroupStyle Equal(float padding = 0f) => Style with
+    {
+        EqualToWidest = true,
+        SegmentPadding = padding,
+        Gap = 4f,
+    };
+
+    private static Layout.Node InRow(Layout.Node group)
+        => Layout.Builder.HStack(group, Layout.Builder.Spacer().WStar()).HFixed(30f);
+
+    private static Layout.ArrangedNode<float>[] Segs(Layout.Node group, float width = 400f)
+        => [.. Layout.Engine.Arrange(InRow(group), new Rect<float>(0, 0, width, 30f), new EqFloatCtx())
+            .Where(n => n.Node.Hit is HitResult.ButtonHit)
+            .OrderBy(n => n.Bounds.X)];
+
+    [Fact]
+    public void EqualToWidestMeasuresNTimesWidestPlusGaps()
+    {
+        // "Neither"/"Profile" are 7 chars = 56; 3 x (56 + 2 x 5) + 2 x 4 = 206.
+        var group = Layout.Builder.ButtonGroup<Side>(Options(), Side.Mount, _ => { }, Equal(5f));
+        group.ShouldBeOfType<Layout.Node.Grid>();
+        Layout.Engine.Measure(group, new Layout.Size<float>(1000f, 30f), new EqFloatCtx()).Width.ShouldBe(206f);
+    }
+
+    [Fact]
+    public void EveryEqualSegmentHasOneWidthAndTheyAreAdjacentWithTheGap()
+    {
+        var segs = Segs(Layout.Builder.ButtonGroup<Side>(Options(), Side.Mount, _ => { }, Equal(5f)));
+        segs.Length.ShouldBe(3);
+        segs.Select(s => s.Bounds.Width).Distinct().ShouldBe([66f]);
+        segs[1].Bounds.X.ShouldBe(segs[0].Bounds.X + 66f + 4f);
+        segs[2].Bounds.X.ShouldBe(segs[1].Bounds.X + 66f + 4f);
+    }
+
+    [Fact]
+    public void AWidthSampleWiderThanEveryLabelSetsTheWidthAndTheLabelIsStillDrawn()
+    {
+        Layout.ButtonGroupOption<Side>[] options =
+        [
+            new(Side.Mount, "On") { WidthSample = "Stopping now" },
+            new(Side.Profile, "Off"),
+        ];
+        var group = Layout.Builder.ButtonGroup<Side>(options, Side.Mount, _ => { }, Equal());
+        Layout.Engine.Measure(group, new Layout.Size<float>(1000f, 30f), new EqFloatCtx()).Width.ShouldBe(2 * 96f + 4f);
+
+        var arranged = Layout.Engine.Arrange(InRow(group), new Rect<float>(0, 0, 400f, 30f), new EqFloatCtx());
+        var words = arranged.Select(n => n.Node).OfType<Layout.Node.Leaf>()
+            .Select(l => l.Content).OfType<Layout.Content.Text>().Select(t => t.Value).ToArray();
+        words.ShouldContain("On");
+        words.ShouldNotContain("Stopping now");
+    }
+
+    [Theory]
+    [InlineData(0f, 14f)]
+    [InlineData(5f, 24f)]
+    public void AnIconOptionCountsTowardTheWidest(float padding, float segment)
+    {
+        // The icon (14 wide) is wider than the one-character label (8 wide), so it alone sets the width.
+        Layout.ButtonGroupOption<Side>[] options =
+        [
+            new(Side.Mount, Icon: Layout.IconKind.Spinner),
+            new(Side.Profile, "a"),
+        ];
+        var group = Layout.Builder.ButtonGroup<Side>(options, Side.Mount, _ => { }, Equal(padding));
+        Layout.Engine.Measure(group, new Layout.Size<float>(1000f, 30f), new EqFloatCtx()).Width.ShouldBe(2 * segment + 4f);
+        Segs(group).Select(s => s.Bounds.Width).Distinct().ShouldBe([segment]);
+    }
+
+    [Fact]
+    public void EqualSegmentsOnACellSurfaceAreExactlyTheWidestWordAndMeasureAsAWhole()
+    {
+        // The 4-unit gap is 0 cells here: ToSurfaceX(4f) = round(4 / 8) = round(0.5) = 0 (to even). The widths
+        // below (7 x 3 = 21, and segment N + 1 starting 7 cells on) rely on that, so it is asserted first.
+        new EqCellCtx().ToSurfaceX(4f).ShouldBe(0);
+        var group = Layout.Builder.ButtonGroup<Side>(Options(), Side.Mount, _ => { }, Equal());
+        Layout.Engine.Measure(group, new Layout.Size<int>(80, 3), new EqCellCtx()).Width.ShouldBe(21);
+        var segs = Layout.Engine.Arrange(InRow(group), new Rect<int>(0, 0, 80, 3), new EqCellCtx())
+            .Where(n => n.Node.Hit is HitResult.ButtonHit).OrderBy(n => n.Bounds.X).ToArray();
+        segs.Select(s => s.Bounds.Width).ShouldBe([7, 7, 7]);
+        segs[1].Bounds.X.ShouldBe(segs[0].Bounds.X + 7);
+    }
+
+    [Fact]
+    public void PaddingOnACellSurfaceRoundsToWholeCells()
+    {
+        // 5 design units are 1 cell a side (5 / 8 rounds up), so 7 + 2 = 9.
+        var group = Layout.Builder.ButtonGroup<Side>(Options(), Side.Mount, _ => { }, Equal(5f));
+        var segs = Layout.Engine.Arrange(InRow(group), new Rect<int>(0, 0, 80, 3), new EqCellCtx())
+            .Where(n => n.Node.Hit is HitResult.ButtonHit).OrderBy(n => n.Bounds.X).ToArray();
+        segs.Select(s => s.Bounds.Width).ShouldBe([9, 9, 9]);
+    }
+
+    [Fact]
+    public void AnInsetLookKeepsEqualWidthsAndTheHitCoversTheWholeCellHeight()
+    {
+        // The width comes from the face, not from the spacers: 3 x 56 + 2 x 4 = 176.
+        var style = Equal() with { InsetFraction = 0.7f, CornerRadius = 6f };
+        var group = Layout.Builder.ButtonGroup<Side>(Options(), Side.Mount, _ => { }, style);
+        Layout.Engine.Measure(group, new Layout.Size<float>(1000f, 30f), new EqFloatCtx()).Width.ShouldBe(176f);
+        var segs = Segs(group);
+        segs.Select(s => s.Bounds.Width).ShouldBe([56f, 56f, 56f]);
+        segs.ShouldAllBe(s => s.Bounds.Height == 30f);
+    }
+
+    [Fact]
+    public void ASetSegmentWidthWinsOverEqualToWidest()
+    {
+        var group = Layout.Builder.ButtonGroup<Side>(Options(), Side.Mount, _ => { }, Equal() with { SegmentWidth = 20f });
+        group.ShouldBeOfType<Layout.Node.Stack>();
+        Segs(group).Select(s => s.Bounds.Width).Distinct().ShouldBe([20f]);
+    }
+
+    [Fact]
+    public void SegmentPaddingOutsideEqualToWidestStillBuildsStarSegments()
+    {
+        var group = Layout.Builder.ButtonGroup<Side>(Options(), Side.Mount, _ => { }, Style with { SegmentPadding = 6f });
+        group.ShouldBeOfType<Layout.Node.Stack>();
+        Segments(group).Length.ShouldBe(3);
+        Segments(group).ShouldAllBe(c => c.Width.Kind == Layout.SizeKind.Star);
+    }
+
+    [Fact]
+    public void SegmentPaddingOutsideEqualToWidestLeavesTheLabelThatMuchLessRoomEachSide()
+    {
+        // Padding is inner: the label's bounds stay the segment's, and the room its text gets is the bounds
+        // less Padding either side. So the segments and bounds match, and the padded labels carry the 6.
+        static (float[] Segments, (float Width, float Padding)[] Labels) Widths(Layout.Node group)
+        {
+            var arranged = Layout.Engine.Arrange(Layout.Builder.HStack(group.WFixed(300f)).HFixed(30f), new Rect<float>(0, 0, 400f, 30f), new EqFloatCtx());
+            var segs = arranged.Where(n => n.Node.Hit is HitResult.ButtonHit).OrderBy(n => n.Bounds.X)
+                .Select(n => n.Bounds.Width).ToArray();
+            var labels = arranged.Where(n => n.Node is Layout.Node.Leaf { Content: Layout.Content.Text })
+                .OrderBy(n => n.Bounds.X).Select(n => (n.Bounds.Width, n.Node.Padding)).ToArray();
+            return (segs, labels);
+        }
+
+        var plain = Widths(Layout.Builder.ButtonGroup<Side>(Options(), Side.Mount, _ => { }, Style));
+        var padded = Widths(Layout.Builder.ButtonGroup<Side>(Options(), Side.Mount, _ => { }, Style with { SegmentPadding = 6f }));
+
+        plain.Segments.ShouldAllBe(w => w > 0f);
+        padded.Segments.ShouldBe(plain.Segments);
+        plain.Labels.Length.ShouldBe(3);
+        plain.Labels.ShouldAllBe(l => l.Padding == 0f);
+        padded.Labels.ShouldAllBe(l => l.Padding == 6f);
+        padded.Labels.Select(l => l.Width).ShouldBe(plain.Labels.Select(l => l.Width));
+    }
+
+    [Fact]
+    public void TheDefaultStyleStillBuildsAStackOfStarSegments()
+    {
+        var group = Layout.Builder.ButtonGroup<Side>(Options(), Side.Mount, _ => { }, Style);
+        Segments(group).Length.ShouldBe(3);
+        Segments(group).ShouldAllBe(c => c.Width.Kind == Layout.SizeKind.Star);
     }
 }

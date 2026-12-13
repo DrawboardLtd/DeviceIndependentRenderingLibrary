@@ -121,8 +121,22 @@ public abstract partial record Node
     /// must repaint on pointer motion, since motion is not otherwise a reason to draw a frame and the
     /// highlight would sit lit behind a cursor that has left.
     /// </para>
+    /// <para>
+    /// Precedence of the fills: <see cref="PressedBackground"/>, then <see cref="FocusHoverBackground"/> (else
+    /// <see cref="FocusBackground"/>) while the pointer is over the cursor's row, then this, then
+    /// <see cref="HitHoverBackground"/>, then <see cref="FocusBackground"/>, then <see cref="Background"/>.
+    /// </para>
     /// </summary>
     public RGBAColor32? HoverBackground { get; init; }
+
+    /// <summary>
+    /// Fill painted instead of <see cref="Background"/> while the pointer is inside the rect of the nearest node at or above
+    /// this one that carries a <see cref="Hit"/>, so a part of a control (a switch's knob, a Stop square) lights with the whole
+    /// control rather than only when the pointer is on the part itself. Null (default) is inert; a disabled node never lights;
+    /// <see cref="HoverBackground"/> on the same node wins. The enclosing hit should itself declare a hover fill, so a move
+    /// into it already damages its rect, which holds this node.
+    /// </summary>
+    public RGBAColor32? HitHoverBackground { get; init; }
 
     /// <summary>
     /// Background to paint instead of <see cref="HoverBackground"/>, <see cref="FocusBackground"/> and
@@ -139,6 +153,15 @@ public abstract partial record Node
     public RGBAColor32? PressedBackground { get; init; }
 
     /// <summary>
+    /// Background painted while the pointer is over this node AND the keyboard cursor is on it (<see cref="FocusBackground"/>'s
+    /// condition), so a hovered focus row keeps its selection instead of showing plain hover. Order: pressed, then this
+    /// (falling back to <see cref="FocusBackground"/> when null and the node declares one), then <see cref="HoverBackground"/>,
+    /// <see cref="HitHoverBackground"/>, <see cref="FocusBackground"/>, <see cref="Background"/>. A disabled node never shows it.
+    /// Init-only, so the record's constructor keeps its shape. Treated like a hover fill for damage and hover targeting.
+    /// </summary>
+    public RGBAColor32? FocusHoverBackground { get; init; }
+
+    /// <summary>
     /// Background to paint instead of <see cref="Background"/> while the KEYBOARD cursor is on this
     /// node — the same idea as <see cref="HoverBackground"/>, for the other pointing device.
     /// <para>
@@ -152,8 +175,45 @@ public abstract partial record Node
     /// steps over it without anything saying so — which is the whole of what a caller would otherwise
     /// write as a "can this row be acted on" predicate beside the list, and keep in step by hand.
     /// </para>
+    /// <para>
+    /// While the pointer is also over the row, <see cref="FocusHoverBackground"/> (else this fill) outranks
+    /// <see cref="HoverBackground"/>, so a hovered cursor row keeps its selection. See <see cref="HoverBackground"/>
+    /// for the whole order.
+    /// </para>
     /// </summary>
     public RGBAColor32? FocusBackground { get; init; }
+
+    /// <summary>
+    /// This node, and everything under it, is painted and hit ONLY while the pointer is inside the nearest
+    /// enclosing ROW (the nearest ancestor with a <see cref="Hit"/>, a <see cref="HoverBackground"/>,
+    /// <see cref="IsSelected"/> or <see cref="IsHoverRow"/>; this node's own rect when it has no such ancestor), or always while that row
+    /// <see cref="IsSelected"/>. For a tree row's run button, shown on hover. The node still takes its room when
+    /// hidden, so nothing moves when it appears, and a hidden node registers no region, so it cannot be pressed
+    /// unseen. A disabled row is no different: the node's own disabled state is what it is.
+    /// <para>
+    /// Resolved at paint time like <see cref="HoverBackground"/>, and signed into <see cref="LayoutDamage"/> so the
+    /// hover edge repaints. Painted by the pixel painter and, since Console.Lib 5.39, by Console.Lib's cell painter
+    /// (<c>CellLayout.HiddenByReveal</c>). The cell surface does not apply the open-popover pointer claim
+    /// (<c>HoverMayAnswer</c>), as its <see cref="HoverBackground"/> never did either. SdlVulkan.Renderer and
+    /// WebGl.Renderer may honour it later. Init-only, set with <c>RevealOnRowHover()</c>.
+    /// </para>
+    /// </summary>
+    public bool RevealsOnRowHover { get; init; }
+
+    /// <summary>
+    /// This node is a ROW for <see cref="RevealsOnRowHover"/> and nothing else: a container with no <see cref="Hit"/>,
+    /// <see cref="HoverBackground"/> or selection (a code block) reveals a child while the pointer is anywhere in it.
+    /// Paints nothing itself and registers no region. Resolved like a hit row by the pixel painter and
+    /// <see cref="LayoutDamage"/>; Console.Lib's cell painter needs the same rule. Init-only, set with <c>HoverRow()</c>.
+    /// </summary>
+    public bool IsHoverRow { get; init; }
+
+    /// <summary>
+    /// This node is the selected row: a node under it that <see cref="RevealOnRowHover"/> shows without the pointer
+    /// being near. Paints nothing itself; draw the selection with <see cref="Background"/>. Init-only, set with
+    /// <c>Selected()</c>.
+    /// </summary>
+    public bool IsSelected { get; init; }
 
     /// <summary>Corner radius in design units for this node's <see cref="Background"/> (and a
     /// <see cref="Content.Box"/> leaf's own fill). 0 (default) is a square corner and paints exactly as
@@ -447,9 +507,34 @@ public abstract partial record Node
     /// natural width, measured unconstrained on the main axis, fits the width offered; otherwise the narrow form
     /// replaces it whole, so the arranged list, painters, <c>InputRouter</c> and damage see only the chosen form (a
     /// click region exists only for it). The narrow form is never measured against a third form: its own
-    /// <c>NarrowForm</c> is ignored. Init-only on purpose, never a constructor parameter (the 9.1 binary-break rule).
+    /// <c>NarrowForm</c> is ignored. A modal's Top may carry one: the painter matches Top's arranged form through
+    /// <see cref="IsArrangedFormOf"/>, so the modal stays modal in the narrow form. Init-only on purpose, never a constructor parameter (the 9.1 binary-break rule).
     /// </summary>
     public Node? NarrowForm { get; init; }
+
+    /// <summary>
+    /// The form this node takes on a character-cell grid, or null for none. When the measure context says
+    /// <see cref="IMeasureContext{T}.IsCellGrid"/>, the engine replaces the node by this one whole, in
+    /// <see cref="Engine.Measure{T}"/> and <see cref="Engine.Arrange{T}"/> alike (one helper, with
+    /// <see cref="NarrowForm"/>), before <see cref="NarrowForm"/> is decided, so the cell form may carry its own
+    /// <c>NarrowForm</c>. On any other surface it is ignored. Init-only on purpose (the 9.1 binary-break rule). On a cell grid a parent reads the cell form's own <c>Width</c>/<c>Height</c>, so a sizing set on the declared node (<c>.WStar()</c>, <c>.HFixed(...)</c>) applies to the pixel form only.
+    /// </summary>
+    public Node? CellForm { get; init; }
+
+    /// <summary>A name a host or a test finds the built node by, or null. It takes no part in measure, arrange, paint, damage or hit testing. Set with <see cref="WithId"/>; init-only on purpose (the 9.1 binary-break rule).</summary>
+    public string? Id { get; init; }
+
+    /// <summary>
+    /// True when this node is what the engine arranged for <paramref name="declared"/>: the declared node itself, or its
+    /// <see cref="NarrowForm"/> (which <see cref="Engine.Arrange{T}"/> puts in the arranged list in its place). By
+    /// reference, never record equality, and one level only, matching the engine, which never takes a narrow form's own
+    /// <c>NarrowForm</c>. This is the way any surface matches an arranged node against a declared one, for instance a
+    /// modal's Top (<see cref="Overlay.Top"/>), which stays modal in its narrow form.
+    /// </summary>
+    public bool IsArrangedFormOf(Node declared)
+        => ReferenceEquals(this, declared)
+            || (declared.NarrowForm is { } narrow && ReferenceEquals(this, narrow))
+            || (declared.CellForm is { } cell && (ReferenceEquals(this, cell) || (cell.NarrowForm is { } cellNarrow && ReferenceEquals(this, cellNarrow))));
 
     /// <summary>Collapse threshold in design units, honoured by a parent <see cref="Stack"/>: when this
     /// node's resolved main-axis extent lands below the threshold, the node drops out of the arrangement
@@ -481,6 +566,24 @@ public abstract partial record Node
     /// nothing costs nothing, and no existing tree changes behaviour until it says so. Init-only (11.86).</para>
     /// </remarks>
     public bool IsSurface { get; init; }
+
+    /// <summary>
+    /// Marks a switch's knob (a Box leaf inside the track whose <see cref="Hit"/> is <see cref="KnobSlide.Switch"/>): the
+    /// pixel painter then draws it part way between the two sides while the side has just changed
+    /// (<see cref="WindowUiSettings.NoteKnob"/>), so <c>Builder.Switch</c> stays stateless. Arrangement is
+    /// untouched: the knob is always laid out at its final side. Init-only.
+    /// </summary>
+    public KnobSlide? Knob { get; init; }
+
+    /// <summary>
+    /// What a node with a <see cref="Hit"/> shows in place of its own content for a while after that hit is pressed (a
+    /// "Copied" word in a Copy button's place). The window keeps when each hit was pressed
+    /// (<see cref="WindowUiSettings.NotePressConfirm"/>) against the motion clock, so the builder stays stateless; the
+    /// form is painted in the node's own rect and arrangement is untouched, so nothing moves. While it shows the node
+    /// stays shown even where <see cref="RevealsOnRowHover"/> would hide it, and <see cref="WindowUiSettings.IsMoving"/>
+    /// is up. A leaf only. Init-only, set with <c>ConfirmPress()</c>.
+    /// </summary>
+    public PressConfirmation? PressConfirm { get; init; }
 
     /// <summary>Children laid out sequentially along <paramref name="Axis"/>, separated by <paramref name="Gap"/> design units.</summary>
     public sealed record Stack(ImmutableArray<Node> Children, Axis Axis = Axis.Vertical, float Gap = 0f) : Node;
@@ -613,6 +716,16 @@ public abstract partial record Node
         public int MaxLines { get; init; }
 
         /// <summary>
+        /// A bar a pixel surface draws behind each arranged line, as one rounded rect spanning that line's items
+        /// (first item's left to last item's right, the line's cross extent), before the children, so a wrapped run
+        /// of segments reads as one joined bar per row. It takes no layout space: measure and arrange are unchanged.
+        /// A line holding only the <see cref="FirstLineTrailing"/> node has no bar. The rects are reported on
+        /// <see cref="ArrangedNode{T}.LineBars"/>. Cells draw no bar yet (a Console.Lib consumer flight), as with
+        /// <see cref="Node.ShadowStyle"/>. An init-only property, so the constructor and Deconstruct keep their shape.
+        /// </summary>
+        public WrapLineBarStyle? LineBar { get; init; }
+
+        /// <summary>
         /// When <see cref="MaxLines"/> drops children, end the last kept line with an ellipsis: if the last
         /// kept child is a text leaf, its text is cut from the end and U+2026 appended until it fits the
         /// line. A child that is not a text leaf is left alone. Default false.
@@ -707,6 +820,15 @@ public abstract partial record Node
         /// band wider than the divider is placed over both panes' edges and kept inside the split.
         /// </summary>
         public float GrabThickness { get; init; }
+
+        /// <summary>
+        /// The least the second pane keeps along the axis, in design units (mapped like <see cref="FirstExtent"/>).
+        /// The first pane gives way: the arrange and the divider drag both cap it at the room left after the divider and
+        /// this minimum, never below zero, so no caller clamps <see cref="FirstExtent"/> by hand. When the whole split is
+        /// smaller than divider plus minimum the second pane takes what is left. Zero (the default) is no minimum.
+        /// Init-only, so the record's constructor keeps its shape.
+        /// </summary>
+        public float MinSecondExtent { get; init; }
     }
 
     /// <summary>
@@ -841,6 +963,9 @@ public abstract partial record Node
     public sealed record Leaf(Content Content) : Node;
 }
 
+/// <summary>The form a pressed node shows (<see cref="Node.PressConfirm"/>) and for how many milliseconds of motion clock.</summary>
+public sealed record PressConfirmation(Content Form, int Milliseconds);
+
 /// <summary>
 /// One step of a <see cref="Node.Split"/>'s divider drag (<see cref="Node.Split.OnResize"/>): the first pane's extent
 /// in design units, and whether this is the release that ends the drag.
@@ -862,4 +987,29 @@ public readonly record struct ArrangedNode<T>(Node Node, Rect<T> Bounds) where T
     /// at least one child (ellipsis or not), so a host can add hover text only when something is hidden.
     /// An init-only property, so the constructor and Deconstruct are unchanged.</summary>
     public bool Truncated { get; init; }
+
+    /// <summary>True when the arrangement gave a bordered node's border room to its children because its rect could
+    /// not hold the border around one cell of content on some axis. Only on a character-cell grid
+    /// (<see cref="IMeasureContext{T}.IsCellGrid"/>): a one-row Button or Chip, whose ring would take its only row
+    /// twice over, arranges its label in that row instead. A painter draws no border for such a node, and keeps its
+    /// fill and hover fill. An init-only property, so the constructor and Deconstruct are unchanged.</summary>
+    public bool BorderDropped { get; init; }
+
+    /// <summary>The arranged lines of a <see cref="Node.Wrap"/> with <see cref="Node.Wrap.LineBar"/> set, kept behind ONE
+    /// reference so every other arranged entry pays 8 bytes for the feature, not 16 (R1.6). Null otherwise. Init-only, so the
+    /// constructor and Deconstruct are unchanged.</summary>
+    internal WrapLines<T>? Lines { get; init; }
+
+    /// <summary>On a <see cref="Node.Wrap"/>'s own entry with <see cref="Node.Wrap.LineBar"/> set: one rect per arranged
+    /// line holding items, spanning the first item's left to the last item's right on the line's cross extent. Default
+    /// (not set) otherwise, so nothing is allocated.</summary>
+    public ImmutableArray<Rect<T>> LineBars => Lines?.Bars ?? default;
+
+    /// <summary>On a horizontal <see cref="Node.Wrap"/>'s own entry whose <see cref="Node.Wrap.LineBar"/> has a divider: one
+    /// zero-width rect per join between two neighbouring items on one line (never at a line's start or end), at the join's
+    /// main position on the line's cross extent. Default otherwise.</summary>
+    public ImmutableArray<Rect<T>> LineJoints => Lines?.Joints ?? default;
 }
+
+/// <summary>The line bars and joints of one arranged <see cref="Node.Wrap"/>, held by <see cref="ArrangedNode{T}.Lines"/>.</summary>
+internal sealed record WrapLines<T>(ImmutableArray<Rect<T>> Bars, ImmutableArray<Rect<T>> Joints) where T : INumber<T>;

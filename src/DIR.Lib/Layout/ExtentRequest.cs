@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Immutable;
-using System.Runtime.CompilerServices;
 
 namespace DIR.Lib.Layout;
 
@@ -55,13 +54,13 @@ public readonly record struct ExtentRequest
 /// subtree that holds a text editor, which is computed on every call (see <see cref="ExtentFacts.Of"/>).</summary>
 internal sealed class ExtentFacts
 {
-    private static readonly ConditionalWeakTable<Node, ExtentFacts> Cache = new();
+    private static readonly NodeFacts<ExtentFacts> Cache = new();
 
     public bool HasContent { get; private init; }
     public int Lines { get; private init; }
     public bool HasFill { get; private init; }
 
-    /// <summary>True when the facts read mutable caller-owned state: only a text editor's <c>State.Text</c> (its line count)
+    /// <summary>True when the facts read mutable caller-owned state: only a text editor's <c>State.LineCount</c>
     /// does. A text input's placeholder is never read here, so a subtree holding one is still cached.</summary>
     private bool ReadsMutable { get; init; }
 
@@ -75,7 +74,7 @@ internal sealed class ExtentFacts
         }
 
         var facts = Compute(node);
-        return facts.ReadsMutable ? facts : Cache.GetValue(node, _ => facts);
+        return facts.ReadsMutable ? facts : Cache.GetValue(node, facts);
     }
 
     private static ExtentFacts Compute(Node node)
@@ -92,10 +91,11 @@ internal sealed class ExtentFacts
                 break;
             case Node.Leaf { Content: Content.TextEditor e }:
                 has = true;
-                lines = CountLines(e.State.Text);
+                // The buffer counts its line breaks; building the editor's string to count them would copy the document.
+                lines = e.State.LineCount;
                 mutable = true;
                 break;
-            case Node.Leaf { Content: Content.TextInput or Content.Icon or Content.Slider }:
+            case Node.Leaf { Content: Content.TextInput or Content.Icon or Content.Slider or Content.Image }:
                 // A single-line field, a pictogram and a slider all paint: one line of content each.
                 has = true;
                 lines = 1;
@@ -108,10 +108,23 @@ internal sealed class ExtentFacts
                 break;
             default:
                 var vertical = node is Node.Stack { Axis: Axis.Vertical };
+
+                // A scrolled stack is built afresh around the same rows every frame, so its own facts are never cached,
+                // and walking its rows asks the cache about every one: its controller keeps what the rows held (#338).
+                var keptOn = node is Node.Stack { Scroll: { } controller } ? controller : null;
+                if (keptOn?.KeptChildFacts is { } kept && kept.Matches(((Node.Stack)node).Children, vertical))
+                {
+                    fill |= kept.HasFill;
+                    has = kept.HasContent;
+                    lines = kept.Lines;
+                    break;
+                }
+
+                var childFill = false;
                 foreach (var child in ChildrenOf(node))
                 {
                     var f = Of(child);
-                    fill |= f.HasFill;
+                    childFill |= f.HasFill;
                     mutable |= f.ReadsMutable;
                     if (!f.HasContent)
                     {
@@ -120,6 +133,12 @@ internal sealed class ExtentFacts
 
                     has = true;
                     lines = vertical ? lines + f.Lines : Math.Max(lines, f.Lines);
+                }
+
+                fill |= childFill;
+                if (keptOn is not null && !mutable)
+                {
+                    keptOn.KeptChildFacts = new KeptChildFacts(((Node.Stack)node).Children, vertical, has, lines, childFill);
                 }
 
                 break;
@@ -164,5 +183,32 @@ internal sealed class ExtentFacts
 
         b.Add(d.Fill);
         return b.ToImmutable();
+    }
+}
+
+/// <summary>What the rows of a scrolled stack held when its facts were last worked out, so the next frame's stack around the
+/// same rows (by reference) takes them without asking the cache about each row.</summary>
+internal sealed class KeptChildFacts(ImmutableArray<Node> children, bool vertical, bool hasContent, int lines, bool hasFill)
+{
+    public bool HasContent { get; } = hasContent;
+    public int Lines { get; } = lines;
+    public bool HasFill { get; } = hasFill;
+
+    public bool Matches(ImmutableArray<Node> other, bool otherVertical)
+    {
+        if (vertical != otherVertical || children.Length != other.Length)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < other.Length; i++)
+        {
+            if (!ReferenceEquals(children[i], other[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

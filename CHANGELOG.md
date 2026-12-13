@@ -9,6 +9,462 @@ this file disagrees with. Bump it there and add the entry here, in the same comm
 Breaking changes carry their migration steps in [MIGRATION.md](MIGRATION.md); this file says what
 changed and why.
 
+## 11.139
+
+`Builder.Button` takes a fixed `width` that centres its label (#410). Additive.
+
+- Both overloads (`ButtonKind` and `ButtonStyle`) take an optional `float? width` (design units) and `bool fill`. `width` gives the button exactly that width with the label, its icon and the opens chevron centred, and a label too long for it ends in an ellipsis (known limit: a width too small for the padding, icon and chevron leaves the label no room, so none of it shows). A `width` that is not finite or is negative throws `ArgumentOutOfRangeException`. `fill` takes the parent's width with the label centred; a `width` wins over it. Both are exposed because a form's column of equal buttons and a button in a stretching row are the same need, and `ButtonCore` already carried both. `.WFixed(w)` on the returned node still works but leaves the label at the start, which is what #410 reported.
+- The two 9-parameter signatures stay in the assembly as `[EditorBrowsable(Never)]` forwarders, so a consumer compiled against 11.138 binds unchanged.
+- `ButtonWidthTests` pins centring, the ellipsis, the disabled state and the kept signatures; `ButtonWidthRenderTests` pins the before and after captures `button_width_dark.png` and `button_width_light.png`.
+- Pilot's three hand-widened buttons (in `PullRequestsView.Drawing.cs`, `AboutCard.cs` and `SummaryCard.cs`) move to it in a pilot flight once the preview package exists.
+
+## 11.138
+
+A code block with `MarkdownStyle.OnCopy` keeps no Copy reserve column on a character-cell grid (#406). Additive.
+
+- On a cell grid the reserve column (`WFixed(CopyReserve)`) takes a cell form that takes no column (`OrInCells(Spacer().WFixed(0))`), so a block's lines arrange exactly as wide as with `OnCopy` null. The 11.137 follow-up line named only the missing marker; the reserve also cost a terminal block about `CopyReserve` / units-per-column columns on its right. The pixel form, `HoverRow` and every pixel baseline are unchanged. Unblocks Console.Lib #125 (CON125).
+- `MarkdownCopyButtonTests.OnACellGridTheCopyReserveTakesNoColumn` pins it with an `IsCellGrid` int context.
+
+## 11.137
+
+Markdown code blocks get a Copy button (#404). Additive.
+
+- `MarkdownStyle.OnCopy` (init-only `Action<string>?`): when set, each fenced code block in `Builder.Markdown` draws a Copy
+  button (`IconKind.Copy`, tooltip "Copy") at its top right, inside the block, shown only while the pointer is inside the
+  block. A press calls `OnCopy` with the fenced text exactly: lines joined with
+  `\n`, no fence lines, no language tag. Null changes nothing. The block keeps a fixed right reserve (`CopyReserve`), so a
+  long line is cut before it and showing the button moves nothing. The button is as wide as "Copied" needs
+  (`CopyButtonWidth`). The button is mouse-only: it is revealed by the pointer and sits in no declared list, so there is
+  no keyboard reach yet (that needs a focus model).
+- `Node.IsHoverRow` / `HoverRow()`: a container with no hit, hover fill or selection is a row for `RevealsOnRowHover`, so a
+  child can be revealed while the pointer is inside it. Not Markdown-specific.
+- Copied state: after a press the icon is replaced by "Copied" in the same rect for 1.5 s (`MarkdownStyle.CopiedMilliseconds`),
+  4.5:1 on the block and on the hover fill (`CopiedInk`). General mechanism: init-only `Node.PressConfirm` (set with
+  `ConfirmPress(form, ms)`) on a leaf with a hit, with the press kept per painted instance (the hit and its ordinal in the paint, so identical blocks are two) by
+  `WindowUiSettings.NotePressed` / `NotePressConfirm`, timed from the first paint after the press on
+  `MotionMilliseconds`, like `NoteKnob`. No timer and no thread: `IsMoving` is up only while it
+  shows, a later cycle on an unmoved clock ends it at once, and it stays shown if the pointer leaves the block.
+- Follow-ups outside this repo: Console.Lib's cell painter draws no marker (the button has an empty `CellForm`); pilot sets
+  `OnCopy = CopyText` through PIL1744's pin bump.
+
+## 11.136
+
+Additive (#402). `SwitchStyle.For` keeps the lighter on knob only while it reaches 1.8:1 on the accent (`OnKnobMinContrast`),
+else it takes the darker of body text and page. A bright accent (#1CF2D8, 1.4:1 with white) now gets a dark knob; tianwen's
+orange (about 2.9:1) keeps the white one, and every palette already in the tests keeps its knob. The hover fill and the
+off knob that follow the on knob follow the chosen one.
+On a dark palette the hovered off knob stays the lighter colour (the off track is dark), so only the on knob changes there;
+on a light palette the off knob and its hover follow the darker on knob, which reads on the light off track (3:1, pinned by a
+test). `OnKnobMinContrast` is pinned at its boundary by a grey-accent walk. Consumers (Console.Lib, SdlVulkan.Renderer,
+WebGl.Renderer, tianwen, pilot) read the same `SwitchStyle` and need no change; none was built here. Pilot's AutopilotSwitch and NightSwitch pick it up through a preview pin.
+
+## 11.135
+
+Additive (#397). The new `UiPalette.ControlText` role (init-only) is the ink of the neutral controls. On a dark one-hue
+palette (a chromatic `BodyText`, e.g. red on black) the control fills and edge are stepped toward the ink's hue and the
+ink reads 4.5:1 on rest, hover and pressed; the DSN-1 v4 switch draws its off knob, hover knob and off edge in that hue
+(3:1 on the off track and the panel) with the label in the control ink and no grey. Multi-hue palettes derive exactly as
+before: `ControlText` is `BodyText` unchanged on every palette that is not a dark one-hue one, even when `BodyText` misses 4.5:1 on a fill.
+Pilot may drop both Night blocks in `UiThemes.Build`, with one limit: the neutral Segmented chosen label, the off `IconToggle`,
+the `ConfirmStrip` Cancel label and the switch `stateLabel` still draw `BodyText`, not `ControlText`, so keep whatever Night
+override those need. `TintedButtonRenderTests` baselines `tinted_button_onehue_wide.png` and `tinted_button_onehue_narrow.png`
+are regenerated (the Standard buttons now have a red edge and fill, not grey).
+
+## 11.134
+
+Additive (#396): status pills and a lit chosen pill from `Builder.Button`.
+
+- `ButtonStyle.Tinted(fill, hover, palette, metrics, pressed?)`: a host-given fill and hover, pill-round, with the ink moved toward black or white until it reads 4.5:1 on rest, hover and pressed; its disabled ink is the ink mixed toward the fill, backed off in tenths so it keeps 3:1 on the rest fill (the same rule gives `Lit` its disabled ink), so a disabled pill is dim, never unreadable.
+- `Builder.Button(label, ButtonStyle, ...)`: an overload taking a style the caller holds.
+- `ButtonKind.Pass`, `Pending`, `Fail` (Success, Warn, Error tints) and `Lit` (accent, pill-round), appended; `ControlStyles.Pass`, `Pending`, `Fail`, `Lit` with `*OrDerived` accessors, set by `For`.
+- A button label wider than its room now ends in an ellipsis (one-line `Wrap.Ellipsis`) instead of being cut by the edge, and a label over 32 characters is the tooltip when none is given.
+- Tree shape: every `Builder.Button` label is now inside a one-line `Wrap`, one node level deeper than before, so a consumer test that reads a button's label as a direct child of the button stack must look through the Wrap (Console.Lib, tianwen and pilot, when you move your pin). The ellipsis covers a one-line pill only; pilot's wrapped multi-line `ChoicePill` form stays its own. A label of 32 characters or fewer that is cut in a very narrow room has no tooltip unless the caller gives one.
+- Prototype: button `style` accepts `pass`, `pending`, `fail` and `lit` (`prototype-format.md`).
+- `TintedButtonRenderTests` pins six baselines (dark, light, one-hue; wide and narrow).
+
+## 11.133
+
+- **New package `DIR.Lib.Testing`: the hand-made text button scan, shared (#395).** `HandMadeTextButtonScan` (namespace
+  `DIR.Lib.Testing`) finds a text button made by hand, a `Builder.Text` leaf made clickable with `.Clickable(`, `.Follows(` or
+  `.Pressable(` instead of `Builder.Button`. It is the union of tianwen's `EveryTextButtonIsABuilderButtonTests` scanner and
+  pilot's PIL1288 copy: the three markers, the walk back to the chain root, and the walk through a local variable the leaf was
+  assigned to. It reads source text only, so it finds a button written in source and does not see one built at run time or in a
+  generated file.
+- API: `FindHandMadeTextButtons` (a source text, optionally with its own markers) returning `Site`s, `DefaultMarkers`,
+  `SourceFiles` (the files of the named projects under a source root), `CountSites`, `Tally`, and the two list comparisons
+  `Unlisted` (a site not on the allowed list) and `Stale` (an allowed entry that no longer matches).
+- The package has no dependency: no xunit, no Shouldly, no `DIR.Lib`. `TestingPackageTests` opens the nupkg and pins
+  `lib/net10.0/DIR.Lib.Testing.dll`, its XML docs and an empty dependency list.
+- Adoption, one consumer flight each (named here, not done here): tianwen's `EveryTextButtonIsABuilderButtonTests` and pilot's
+  (PIL1288) delete their scanners, reference `DIR.Lib.Testing`, and keep only their `NotAButtonSites` list, their projects and
+  their source root. For tianwen: the shared scan also follows `.Follows(`, `.Pressable(` and locals, so its list may need new
+  entries on adoption: one is known, the `Move` helper in `TianWen.UI.Abstractions/MountJogControls.cs`, a `Builder.Text` leaf made
+  `.Pressable(new HitResult.ButtonHit($"{idPrefix}MountMove{glyph}"), ...)`, which its list does not carry. A consumer that must
+  keep its old marker set passes it to `CountSites(files, markers)`.
+
+## 11.132
+
+- **`Builder.RemovableChip` (#394):** a chip that owns its close mark as a second hit (the body and the close are separate hits, so
+  a press on the cross removes and a press on the label does not), elides a long label with the whole text on hover, and takes
+  every colour from `ChipStyle` and palette roles, so a night palette works. `RemovableChipTests` pins it.
+- **`SwitchSize.Row`:** a sized `Builder.Switch` whose outer box, ring room included, is exactly `UiMetrics.ButtonHeight` high, so
+  it shares top, bottom and middle with a Standard `Button` beside it (Regular is 30 high at the defaults, taller than a 28 row).
+  The track is ButtonHeight less the ring room both sides (20), its width keeps the 40 to 22 proportion (36), the knob is 16; asking
+  and focus never move the layout. Appended, so Regular and Small keep their numbers and baselines; the prototype `switchSize`
+  accepts `row`. `SwitchControlTests` pins it beside a Button (`switch_row_height.png`).
+- Per-segment ink for an accent `Segmented` is `ButtonGroupOption.Ink` from 11.130.
+- Additive. Pilot (PIL1288) adopts it in its own flight. Console.Lib's cell painter needs nothing new (no new `IconKind`).
+
+## 11.131
+
+- **Segmented accent bar: the ring is one whole-pixel width all round (#392).** At a fractional scale (125%, 150%) the border
+  reserved a fractional extent but is stroked in whole pixels, so the segments' fills covered the stroke's second row: the ring
+  read 1 px on the top edge and 2 px elsewhere, and a hover fill stopped short of the ring it was meant to sit inside. The
+  engine's default `MapExtent` now reserves a border in whole surface units (one at least), so the ring is one stroke the
+  segments, the run fill, the round-end patches, the dividers and the hover and pressed fills all sit inside. The wrapped accent
+  form, which padded its items by the (fractional) line width, takes a clear border of that width instead.
+- `SegmentedAccentRingTests` reads the ring width along the top and bottom of every segment and at both round ends, and each
+  divider's meeting with the ring, at scale 1.0, 1.25 and 1.5 in dark and light, for `Segmented` and `SegmentedMany`, at rest and
+  hovered, and the wrapped form's rows. No baseline moves.
+- Additive fix, no API change. Consumer: pilot #1713. Console.Lib cells are unaffected (a cell grid has no fractional extent).
+
+## 11.130
+
+`ButtonGroupOption<T>` takes an init-only `Ink` and `Dim`, so a host can draw one segment dimmer without disabling it (DIR.Lib #385; pilot #1713 is the consumer: a `SegmentedMany` in the Accent look dims the segment of an unreachable node, and the words still carry the meaning). Additive, and the record's constructor and `Deconstruct` keep their shape.
+
+`Ink` is the text and icon colour of that segment, drawn as stated (the caller owns its contrast) and winning over `Dim`. `Dim` keeps the segment pressable, with no disabled cursor and no `DisabledReason`, and draws an unchosen segment's ink dimmer; a chosen segment keeps its chosen ink. The dim ink is `SegmentedAccentStyle.TintDimInkOrDerived` in the Accent look (an optional init-only `TintDimInk` overrides it), derived by moving the tint ink toward its fill in tenths and stopping at the last step that keeps 4.5:1 on the rest, hover and pressed fills; the Neutral look moves `DimText` toward the track in fortieths and stops at the last step that keeps 4.5:1 on the rest fill only (the 4.5:1 guarantee on rest, hover and pressed is the Accent look's; Neutral hover reads lower, because the palette's own `DimText` already misses 4.5:1 on `Separator`). `Ink` also wins on a locked bar. `Segmented` and `SegmentedMany` honour both in every look and form (pixel, wrapped, cell); `Builder.ButtonGroup` honours `Ink` only. Colour never carries meaning alone, so the label or tooltip must still say why the choice is dim.
+
+Console.Lib cells need nothing new: the ink is an ordinary per-segment colour in the tree.
+
+## 11.129
+
+Opt-in wrap for `Segmented` and `SegmentedMany`, for pilot #1713 (DIR.Lib #389). The wrap changes nothing for a caller that does not opt in, and every existing baseline is unchanged. Two behaviours change for every caller, described next.
+
+An enabled segment of a `Segmented` or `SegmentedMany` bar now shows the pointer cursor. The horizontal list and the bar's focus ring are declared only when an enabled segment has no hit of its own, so a bar whose segments all carry their own hit no longer offers a list that no row can reach, and no longer takes the page's Up and Down.
+
+`Node.Wrap` takes a `LineBar` (`WrapLineBarStyle`): a fill, edge and optional divider drawn behind each arranged line, so every row of a wrapped group reads as one joined bar. The arranged bars are reported on `ArrangedNode.LineBars` and the dividers' places on `ArrangedNode.LineJoints`; a divider falls only between two neighbours on one line, never at a line's start or end. `WrapLineBarStyle.EndOutset` grows the drawn bar outward at each row end (the wrap pads that much itself, so the bar stays inside the room), and what is drawn over a bar dims toward the bar's fill, not the page. The arranged lines are held behind one reference on `ArrangedNode` (8 bytes on every entry, not 16); `LineBars` and `LineJoints` read through it.
+
+`Builder.Segmented` and `Builder.SegmentedMany` have new overloads with a required `bool wrap`; the old overloads keep their exact signatures. When the full form does not fit, the segments break onto rows, each row a joined bar drawn with the Wrap line bar and never wider than the room (while each segment fits the room alone: one wider than the room keeps its width and overflows, a segment is never cut), on a pixel surface and on a cell grid alike. A chosen segment of a wrapped `SegmentedMany` lights under the pointer and when pressed, as one in a run does, and the wrapped Neutral bar's row ends sit as far from the end segments as the one-row track's (SegmentedInset). The wrapped form is the narrow form: it keeps the words, and the icon-only form is not offered. A chosen run in `SegmentedMany` splits at a row break.
+
+- **Dropdown menu width**: a menu opened under a button is as wide as its widest entry and never narrower than the button (it was fixed at the button's width, so a long entry was cut with an ellipsis). A point anchor (a context menu) is unchanged, and the menu is still capped to the window.
+
+Not checked here: Console.Lib's cell painter draws no Wrap line bar yet, and pilot #1713 pins this release and passes `wrap: true`.
+
+## 11.128
+
+One behaviour change, on cell grids only: an icon is at most one row high where the measure context's `IsCellGrid` is true. The pixel
+form of every control and every pixel baseline are unchanged.
+
+- **Icons on a cell grid measure one row high (behaviour change for cell layouts).** On a context whose `IsCellGrid` is true, the
+  engine measures a `Content.Icon` as `ToSurfaceX(size)` wide and `min(ToSurfaceY(size), 1)` high (`Engine.cs`, the icon case of the
+  content measure). A pictogram paints in one cell row, so a taller measure only left empty rows under it. Before, it converted its
+  design size on both axes. Consumers with cell layouts (Console.Lib, tianwen, pilot) see it as follows: under Console.Lib's
+  `PixelAuthored` (8 x 16 units a cell) an icon with a design size over 24 units, two rows or more before, is now one row; under
+  `CellAuthored` (1 x 1) every icon taller than 1 unit is now one row (a 12-unit icon was a 12-row square). A cell layout that sized
+  a row around a tall icon gets shorter by those rows. Pixel contexts (`IsCellGrid` false) measure icons as before.
+- **#386 (pilot #1713): the Segmented cell form is pinned to one row under Console.Lib's two contexts.** `SegmentedCellContextTests`
+  models `CellMeasureContext.PixelAuthored` (8 x 16, `KeepsRowPerLine`, including the `HasFill` and vertical `HasContent` rules of its
+  `MapExtent`) and `CellAuthored` (1 x 1, plain rounding), and arranges `Segmented` and `SegmentedMany` (Neutral and Accent, enabled,
+  locked and display, wide and narrow, word and icon options, and one node under both contexts in turn) in a 100x5 and a narrow rect.
+  Every control and segment is one row high, each word and `ListItemHit` has a non-empty rect, and no pixel-form `Overlay` or accent
+  divider is arranged. The icon options are what found the icon change above: without it an icon segment was 12 rows high under
+  `CellAuthored`.
+- **Diagnosis of pilot #1713's trace.** The reported tree (`Overlay` nodes, a 23-wide bar, segments 0 rows high) is the PIXEL accent
+  form, which only a context whose `IsCellGrid` is false arranges. With `IsCellGrid` true the cell form is taken and arranges one row
+  high (verified against 11.127 source), and the layout memo cannot carry a measure from one context to the other, since neither
+  context names a `MeasureKey`. `A_context_that_is_not_a_cell_grid_arranges_the_pixel_form_zero_rows_high_the_issue_trace` reproduces
+  the trace exactly. So the cause is on the consumer's side: pilot must check the DIR.Lib version its restored Console.Lib was built
+  against (an `IsCellGrid` override needs 11.116 or later) and that its context, or any wrapper of it, answers `IsCellGrid` true.
+  The Segmented builder itself is unchanged.
+
+## 11.127
+
+Additive. `Builder.Segmented` gains an opt-in accent look and a multi-select form (#380). The neutral DSN-1 v4 look stays the default: tianwen's screens and pilot's DesignRenderParityTests render it, so every existing call, overload and baseline is unchanged and the new look is chosen by a `SegmentedLook` argument.
+
+- **Accent look** (`SegmentedLook.Accent`): the chosen segment in `UiPalette.Accent` with `InkOn` ink, the others a tint of the accent with 4.5:1 ink, segments joined edge to edge inside a fully round bar, split by a 1 px divider in the bar's ring colour (only the first and last segment are rounded, on their outer side). One row on a cell grid.
+- **`Builder.SegmentedMany`** (either look): a set of chosen values and an `Action<T, InputModifier>`, so a plain click picks one and Shift or Ctrl adds or removes, as `Chip` does; `SegmentedSelection.Next` computes the next set. Chosen neighbours draw as one run (one fill, no gap or divider, square inner corners). Left and Right only move the keyboard; Enter and Space press the segment under it.
+- **`DeclaredList.ActivateOnSpace`** (init-only, opt-in) and a `Node.ListOf(cursor, id, horizontal, selectOnStep, activateOnSpace)` overload: a bare Space with no text field focused presses the cursor's row as Enter does, but only for a list that asked. Only `SegmentedMany` asks; every other declared list (a `ConfirmStrip`, a list page) keeps Space for its host, so Space never confirms a destructive strip.
+- The multi-select form paints a focus ring on the segment under the keyboard (the cursor moves apart from the choice), and a chosen segment has a hover and pressed fill. The accent divider is centred on the bar.
+
+## 11.126
+
+Additive. HTML for UI reads tables and tab strips, and the subset's guide ships inside `DIR.Lib.Html`.
+
+- `HtmlGuide` (new, public, in `DIR.Lib.Html`): `Text` is `html-for-ui.md` as it shipped (an embedded resource, LF line ends), `Section(heading)` one of its `##` sections, and `BrowserDifferences` its "Where it differs from a browser" list. A host that quotes the subset to an author reads it from the package it builds with; pilot's designer brief kept a hand copy of that list, which still said 11.124 while pilot built with 11.125 (no content-box rule, no range-bind note). `HtmlForUiDocTests` holds the shipped text equal to the page.
+- Tables: `<table>` translates to the prototype `table` kind. The header row (a `thead` holding one `tr` of `th`, or the table's first `tr` when all its cells are `th`) gives `columns` from the `th` texts and `columnWidths` from their `width` (a px length is fixed, none or `auto` shares the rest as `star`; left out when no `th` states one), as a browser's `table-layout:fixed; width:100%` table lays it out. Every other `tr` (in a `tbody`, or directly) is a `tableRow` taking `data-action`, `data-double-action` and `data-selected-when`; each `td` is read as a `div` in block flow. `thead`, `tbody` and the header row make no node: an attribute or a declared property on one is a problem, except the text properties a `tbody` passes to its cells. A missing header, a `th` with anything but `width`, a percentage column, a cell past the last column, a `th` in a body row, `colspan`/`rowspan`, `display`, `width` or `height` on a `td`, `width` or `padding` on a `tr`, layout properties on the table or its rows, and `caption`/`colgroup`/`col`/`tfoot` are problems at their line and column. A `tr`'s `height` is its row's height. `table` is block-level for the stretch rule.
+- Tabs: a radiogroup with `data-style="tabs"` translates to the prototype `tabs` kind (`options` from the labels, `bind` the shared name, a `Choice` bind for the generator). A `data-style` other than `segmented` or `tabs` stays a problem.
+- `html-for-ui.md`: new Elements rows (`table`, `thead`, `tbody`, `tr`, `th`, `td`), a Tables section, the tabs control, two "Where it differs from a browser" bullets (a table's fixed layout and theme look; a tab strip's state is its label), and "Still out" now names `tree`, `split`, `busyButton` and content-sized or weighted table columns.
+- New fixture `tables` (`Fixtures/Html/tables.html` and the hand-written `tables.json`, pixel-identical); new baselines `html_tables_main_dark.png` and `html_tables_main_light.png`. No existing baseline changed.
+- A declaration from a rule whose selector is `*` alone (a reset; `.x > *` and `* *` are not) is marked `Universal` by the cascade and is not reported where it has nothing to land on (`thead`, `tbody`, the header `tr`, `th`, a body `tr`'s width and padding, the table layout properties on a table, row group or row, a cell's `display`, `width` and `height` (a universal size is dropped, not emitted on the cell), and a body `tr`'s width (dropped, as CSS ignores it; a universal `height` on a `tr` stays, and the table itself keeps a universal width or height), `:hover` declarations, and a themed control's, tabs', fill's or icon's no-effect properties), and `box-sizing` is never reported on table parts, so `* { box-sizing: border-box; padding: 0; }` over a table is no problem. A rule that names the element, a class, an id or the style attribute is still reported.
+- Consumer effect: none until a host writes tables or tabs in HTML. pilot's designer brief moves its browser-differences list to `HtmlGuide.BrowserDifferences` and drops `table` and `tabs` from the kinds that still need a JSON screen.
+
+## 11.125
+
+Additive in the API; HTML translated by `DIR.Lib.Html` lays out larger where a width or height meets padding or a border, and a range with no value starts halfway, as a browser draws them. #378.
+
+- Content-box sizing: an authored `width` or `height` length sizes the content box, as CSS's default does. The translator adds the padding on both sides of the axis and the drawn border width (1 for a colour with no width, 0 for none) unless `box-sizing: border-box` applies; a dock side's size follows. `auto`, `100%`/star, `flex-grow`, the body's size, `img`/`canvas` attributes and the translator's own control widths stay as written.
+- `button`, `select`, `progress` and a checkbox or radio `input` default to `border-box`, as a browser's own stylesheet draws them (checked in headless Edge: a 100px button with padding draws 100 wide); a text `input` and a range stay content-box, as Edge draws them (`width:200px;padding:4px 8px;border:1px solid` draws 218). An explicit `box-sizing: content-box` on a border-box control still folds.
+- `box-sizing` joins the CSS subset (not inherited; a bad value is a problem at the value). The universal selector `*` is accepted alone, in a compound and with combinators, at specificity 0, so the usual `* { box-sizing: border-box; }` reset works; `a*` and pseudo-elements stay problems.
+- The prototype `slider` kind takes an optional number `value`: the position shown while its bound state is unset (never written into the state), clamped into min..max. JSON without it draws as before (at min).
+- A range in HTML gets HTML's defaults: the translator emits `min` 0 and `max` 100 when absent, accepts a `value` within min..max (else a problem at the value) and emits it, else the midpoint.
+- Fixture decisions: imaging twin side size 150 to 174 (as Edge draws it; the column starts at 190), the gain range carries `value` 120, and `HtmlImagingFixtureTests` asserts the 174; `dsn1-v2.html`, `dsn5-v1/grid.html` and `dsn5-v1/home.html` gain the `* { box-sizing: border-box; }` reset because their JSON is the original design (JSON untouched, still pixel-identical); `toolbar.css` `.bar` gains `box-sizing: border-box` (baselines unchanged); `layout.json` takes the browser's sizes (dock top 44, left 102, bottom 42; open dialog 266x116); `controls.json` gains `"value": 5` for the range's midpoint.
+- Baselines changed: `html_imaging_camera_dark/light`, `html_imaging_session_dark/light`, `html_layout_dock_dark/light`, `html_layout_open_dark/light`, `html_controls_main_dark/light`.
+- Consumer effect: HTML translated by DIR.Lib.Html lays out larger where a width or height meets padding or a border, and a range starts halfway (pilot's designer, PIL1703).
+
+## 11.124
+
+Additive in the API; HTML translated by `DIR.Lib.Html` lays out differently from 11.123 (a form in a column now draws as a browser draws it). #376: a designer's form draws as a browser does.
+
+- Stretch: a child of a flex column, and a block-level child of block flow, with no `width` and no `align-items` saying otherwise, stretches across its parent (`width: star`), as CSS does. A field row is as wide as its column, so `justify-content:end` right-aligns its children. Links, icons, images, switches, checkboxes, button groups and segmented controls keep their own width.
+- Intrinsic control widths: a control with no CSS width and no `flex-grow` gets Edge's default at 14 px: 130 for a range, 170 for a text input, 160 for a progress, `auto` for a select (widest option plus the caret).
+- A `<label for>` at a `select` or a `progress` stays visible text where it is written, instead of becoming the control's caption.
+- A dropdown with no state value shows its first option (a builder change, so hand-written JSON prototypes with no `label` change too; the bound state stays empty until the user chooses). The translator gives a select `width: auto` unless stated; in the JSON format a dropdown with no `width` still fills. A stretched `textInput`, `slider`, `progress` or `dropdown` keeps its intrinsic width (`minWidth` 170, 130, 160, widest option) as the floor of what a content-sized parent measures.
+- An icon with no declared or inherited font-size is drawn at 14, the inherited text size.
+- Fixture: `Fixtures/Html/imaging.html`, `imaging.css` and the hand-written `imaging.json` (a Camera form and a Session grid of cards), with `html_imaging_camera_dark.png`, `html_imaging_camera_light.png`, `html_imaging_session_dark.png` and `html_imaging_session_light.png`; `HtmlImagingFixtureTests` asserts the arrangement and that `Prototype.Check` reports no findings.
+- Twins and baselines changed by the stretch rule: `layout.json`, `leaves.json`, `form.json`, `controls.json`; `html_layout_main_*`, `html_leaves_main_*`, `html_leaves_other_*`, `html_form_main_*` and `html_controls_main_*` (dark and light).
+- Docs: `html-for-ui.md` states the stretch, intrinsic width, label and icon rules and the "Where it differs from a browser" list.
+
+## 11.123
+
+Additive. #374: HTML for UI widens the subset to the vocabulary the designs use.
+
+- `DIR.Lib.Html` reads the leaf forms (`spacer`, `box`, `fill`, `icon`, `markdown`), the attributes any element takes (`data-action`, `data-double-action`, `data-when`, `data-selected-when`, `title`), the container forms (`grid`, `wrap`, `dock`, `overlay`, `modal`) and the controls (`select` as dropdown, range as slider, `progress`, a radiogroup as buttonGroup or segmented, a `role=switch` checkbox as switch), each lowering to existing prototype JSON with its misuse a problem at its line and column. `width` and `height` of `100%` are `star`.
+- `HtmlPrototype.TranslateScreen(html, id, stylesheet?)`: one screen per file. It returns the screen's `{id, title, root}` with a source map keyed from `$`, needs no body width or height, and leaves a `goto:` to the host's `Prototype.Load`.
+- `HtmlBindKind` gains the kinds for a choice (select, radio group) and a number (range) beside the checkbox, text and switch kinds, and the #370 generator types each bind: `bool` for a switch, `string` for a select and a radio group, `double` for a range.
+- Tests: `HtmlScreenTests`, and `HtmlDesignTests` over DSN-1 v2 and DSN-5 v1 (JSON copied unchanged from the designs folder), each screen rendering pixel-identically from HTML and JSON in dark and light.
+- Docs: `html-for-ui.md` lists every form and what is still out (tabs, tree, treeRow, table, tableRow, split, busyButton, margins, floats, other positioning, media queries, animation).
+- One output changed shape, with rendering unchanged: an empty `div` was a `vstack` with no children in 11.122 and is now a `spacer` (a `box` with a `background-color`); an empty `div` that declares `display:flex` or `display:grid` stays that container. Nothing else existing changed shape.
+
+## 11.122
+
+Additive. #370: HTML for UI at build time. A `*.html` file listed as an AdditionalFile becomes a typed partial class.
+
+- `DIR.Lib.Html`: `HtmlTranslation` exposes `Screens`, `Calls` and `Binds` (each with its `HtmlSourcePosition`), the names generated code is typed from. The translator itself now reports the checks the loader makes of its output (a link to no screen, a screen id used twice, an `id` used twice on one screen), so a build-time translation that passes cannot be rejected by `Prototype.Load` at run time.
+- `PrototypeState.ValueChanged` (the name of the value that changed) and a `PrototypePlayer` constructor that plays over a `PrototypeState` the caller owns, so several players can share one state.
+- `DIR.Lib.SourceGenerators` gains `HtmlUiGenerator`: for each `*.html` AdditionalFile it emits `<Namespace>.<Class>.g.cs`, a partial class in the project's root namespace (the AdditionalFiles metadata `Namespace` and `ClassName` override both) holding the prototype JSON, `Document`, a `Play` method returning a `PrototypePlayer<TSurface>`, a `<Name>Clicked` event per call, a typed property and `<Name>Changed` event per bound name over a `State` the instance owns, and the screen ids as `Screens` constants. Every problem is an error diagnostic `DIRHTML001` to `DIRHTML005` at the HTML or linked stylesheet's line and column. Inert without `*.html` AdditionalFiles.
+- Packaging: the DIR.Lib package (and the Debug twin) carries `DIR.Lib.Html.dll` (netstandard2.0) in `analyzers/dotnet/cs` beside the generator, and its `buildTransitive` targets declare `CompilerVisibleItemMetadata` for AdditionalFiles `Namespace` and `ClassName`. Every consumer's compiler now loads the generator and `DIR.Lib.Html`.
+- Docs: an "At build time" section in `html-for-ui.md` with the diagnostics table, held to the generator's descriptors by `HtmlForUiDocTests`.
+- Tests and CI: `HtmlUiPackageTests`; `tools/html-ui-check` is a consumer built against the packed nupkg, run by a new CI step after Test.
+
+## 11.121
+
+Additive. #369: HTML for UI. A prototype can be written as HTML and CSS.
+
+- New package `DIR.Lib.Html` (netstandard2.0 and net10.0, no dependencies, AOT safe): an HTML tokenizer, a CSS parser, selectors with specificity, the cascade (style elements, linked sheets through a callback, `style` attributes, inheritance) and `HtmlPrototype.Translate(html, stylesheet?)`, which turns the subset of `html-for-ui.md` into prototype JSON, or problems at their line and column, with a map from JSON paths back to the source. `DIR.Lib` and `DIR.Lib.Debug` depend on it at the same version.
+- `Prototype.LoadHtml(html, stylesheet?)` returns what `Prototype.Load` returns; the translator's problems and the loader's are both placed at their HTML line and column.
+- `PrototypeProblem` gains init-only `Line`, `Column` (1-based, 0 when there is no source position) and `File` (null for the HTML, the href of a linked sheet). `ToString` prefixes `file:line:col` only when `Line` is above 0, and `ProblemsToJson` leaves the new fields out when they are unset, so `Load`'s problems print and serialise as before.
+- Prototype format: `paddingY` (common), and `align` and `justify` on `vstack` and `hstack`, lowered from existing builder pieces with no engine change.
+- New page `html-for-ui.md` listing the subset, linked from `prototype-format.md` and held to the translator's tables by `HtmlForUiDocTests`.
+- Tests: `HtmlFixtureTests` (a form, two linked screens and a flex toolbar with a linked sheet translate and load clean, render against eight new `html_*` baselines in a dark and a light palette, and render the same pixels as their hand-written JSON), `PrototypeLoadHtmlTests`, `HtmlForUiDocTests`.
+- CI: the DIR.Lib.Debug twin check restores `DIR.Lib.Html` from the Release build's output folder, since nuget.org does not hold the stamped version until the publish step.
+
+## 11.120
+
+Additive. Closes #368; #369 and #370 build on it.
+
+- Prototype node ids: `PrototypeNode.Id` (letters, digits, '-' and '_', unique within its screen, checked by the loader), `Layout.Node.Id` with `WithId`, and `ButtonHit(id)` as the hit of a clickable node that has one.
+- `call:<name>` actions: `PrototypeActionKind.Call` (appended), `PrototypeCall` (`Name`, `NodeId`, `ScreenId`, init-only), `PrototypeTreeBuilder.Called` and `PrototypePlayer.Called`. A call only reports: no state is written and no screen changes. It is taken by `action`, `doubleAction`, `trailingAction`, Enter on a tree or table row and a modal's scrim; a node with an id and no `call:` action calls nothing. The loader reports an empty or malformed name at the action's path.
+- Tests: `PrototypeCallTests`, and `PrototypeFormatDocTests` holds every `PrototypeActionKind` to the action bullet of the doc both ways.
+
+## 11.119
+
+Additive. #270 parts 1 to 4 (the buffer, undo as edits, the editor on the buffer, layout of what is on show); part 5, Console.Lib's `TextArea` drawing the same state, is that repo's next release.
+
+- New `TextBuffer`: a piece tree. Pieces of the loaded text and of an append-only typed buffer sit in a treap (a balanced binary tree with random priorities), each node keeping its subtree's length and line-break count. `Length`, `LineCount`, `Version`, the indexer, `LineOf`, `LineStart`, `LineEnd`, `LineLength`, `GetLine`, `GetText`, `CopyTo`, `IndexOf` / `LastIndexOf` (ordinal), `Insert` / `Delete` / `Replace`, `Reset`, `Normalize`. Line breaks are `'\n'` only (CRLF and a lone CR are turned into it). A run of typing extends one piece, so a keystroke allocates only the typed buffer's amortised growth. Chosen by measurement against a gap buffer and one string; the figures are in #270 and `tools/text-buffer-bench` reproduces them.
+- `TextBuffer.Changed` names every edit (`TextChange(Offset, RemovedLength, Inserted, Version)`, `Reset` included), so a host follows a document without diffing it. `TextBuffer.AddMark` gives a `TextMark` that keeps its place across edits, with a `MarkSide` for an insert exactly at it.
+- `TextEditorState` holds its text in `TextEditorState.Buffer`. `Text` keeps its signature and is built from the buffer on the first read after an edit. Undo keeps edits (the range replaced and the text that was there), coalesced as before, so 200 steps in a 100 thousand line document hold about 45 KB instead of 200 copies.
+- Behaviour changes for a host that assigns `Text`: line breaks are normalised to `'\n'` as typed and pasted text already was, and once there is history to undo past it the assignment is an undo step of its own holding only the part that changed. Before there is history it seeds the editor silently, as before.
+- New on `TextEditorState`: `AddReadOnlyRange` / `RemoveReadOnlyRange` / `ReadOnlyRanges` / `IsReadOnly` and the `EditRefused` event (an edit that would change a read-only range is refused, and typing at either edge goes outside it); `FindNext` / `FindPrevious` / `ReplaceNext` / `ReplaceAll` (one undo step that leaves read-only text alone); `ReplaceRange`, an undoable edit a host makes on the user's behalf.
+- `TextEditorLayout(TextBuffer, ...)`: a buffer past `EagerLineLimit` (512) lines or `EagerLengthLimit` (32K) units is wrapped a logical line at a time as it is asked about, and every line not yet wrapped counts as one row (`IsComplete`). A layout of a string or a small buffer wraps whole, exactly as before. New `LineAt`, `TextLength`, `GetText`, `WithBuffer`; `Lines` and `Text` still work and read the whole. A layout of a buffer refuses to read a version newer than the one it was made for; `TextEditorState.VisualLayout` always gives the current one. The paint wraps only the rows it draws, splicing an input method's preedit into what it reads instead of copying the text.
+- `TextInputInteraction` tells an edit by the text's version instead of comparing strings, and copy and cut read the selection from the buffer, so no keystroke builds an editor's whole string. The layout engine measures an editor and counts its lines from the buffer: a box bounded by `MaxLines` wraps at most that many lines.
+- Figures (`tools/text-buffer-bench`, win-x64, Release): typing in the middle of the editor in a box of 40 lines costs about 2 to 5.5 µs and 2,331 bytes a keystroke at 1 thousand, 100 thousand and 1 million lines alike; the same keystroke cost 1.5 ms and 8 MB at 100 thousand lines before.
+- Tests: `TextBufferTests` (every edit shape, CRLF, offset to line both ways, a property test of 5 seeds x 1500 random edits against a plain string, marks, search across reads, the change event, typing allocation); `TextEditorDocumentTests` (typing allocation at 1 thousand and 100 thousand lines, 200 undo steps under 1 MB, undo and redo against random edits, a host's assignment, marks across it, read-only ranges, find and replace, the change event); `TextEditorLayoutLazyTests` (wraps only what is asked, equals the string layout once complete, refuses a stale buffer, the spliced preedit). Every existing `TextInputState`, `TextEditorState`, layout and render test passes unchanged.
+
+Consumer follow-up: Console.Lib's `TextArea` draws a `TextEditorState` (its `TextAreaState` is superseded).
+
+## 11.118
+
+Additive. Closes #358 (and its deferral cards #359, #360).
+
+- A bordered node whose rect cannot hold its border around one cell of content gives the border's room to its children on a character-cell grid (`IMeasureContext<T>.IsCellGrid`), per axis: the rows of a Top/Bottom ring when the node is fewer than three rows (one with a single side), the columns of a Left/Right one when it is too narrow. The case: `Builder.Button` at a 28-unit button height is one row in a pixel-authored terminal tree, the ring was a cell a side, and its label was arranged in zero rows, so only `╭──────╮` was drawn. An off `Builder.Chip` is the same. The other axis keeps its reservation, so a one-row button's label keeps the columns either side that the measure counted.
+- New init-only `ArrangedNode<T>.BorderDropped` (constructor and `Deconstruct` unchanged): true on such a node, and a painter draws no border for it while keeping its fill and hover fill, the outcome Console.Lib 5.44 gives a bordered leaf. The pixel painter and `LayoutDamage` honour it; a scrolled node's viewport follows the same insets.
+- The measure is unchanged: it counts the whole border, so an Auto node given the rows for its ring still gets one. The decision is the arrangement's, made on the rect it is given.
+- A pixel context, and a cell context that does not say `IsCellGrid`, arrange exactly as before (every baseline is unchanged).
+- Tests: `LayoutBorderGiveBackTests` (one-row Button and off Chip on a pixel-authored cell grid, cell-authored stacks of one and two rows, a Top rule alone, a too-narrow stack, a ring with room, an Auto stack's measure, a cell context without `IsCellGrid`, pixel unchanged).
+
+Consumer follow-up: Console.Lib's `CellMeasureContext` answers `IsCellGrid` true (which also turns on 11.116's segmented cell form) and `CellLayout` skips a `BorderDropped` node's ring; its `AStandardButtonOnOneRowStillDrawsOnlyItsRingKnownLimit` flips.
+
+## 11.117
+
+Additive. Closes #306 and #271; #328 part 1 and 2.
+
+- A prototype `targets` entry may be a name alone (no width, no height): it loads as a target with no size (`PrototypeTarget.HasSize` false) for the host to resolve (pilot's `DesignTargets.Resolve` gives `phone` its built-in size), and the player draws such a target at the document's own size (#306).
+- `PrototypePlayer.Render` clips to its fitted rect, both the drawing and the hit areas, so a screen wider than its target paints nothing and answers no press outside the rect (#271).
+- The prototype `image` kind (#328): `source` (a path relative to the document's folder, `.svg` or `.png`, an animated PNG included), `width`, `height`, `fit` (contain, cover, stretch), `tooltip` and `action`. `PrototypeAssets` reads, limits (2 MB, 2048 px a side) and keeps the pictures by full path, `Prototype.CheckImages` reports a bad source at its JSON path, and a picture that cannot be had draws a neutral placeholder. New: `Renderer<TSurface>.DrawImage`, `Layout.Content.Image`, `PictureSource` (`BitmapPicture`, `VectorPicture`, `AnimatedPicture`), `ImageFit`, and a direct `SharpAstro.Png` reference (3.42.*; a consumer pinning `SharpAstro.Png` below 3.42 gets NU1605 on restore). Consumer follow-up: `SdlVulkan.Renderer` and `WebGl.Renderer` override `Renderer.DrawImage`; Console.Lib cells paint no `Content.Image`.
+- `PrototypePlayer` plays an APNG's frames with their own delays and loop count on the host's clock (`WindowUiSettings.MotionMilliseconds`), restarting at frame 0 whenever its screen is entered. It raises `IsMoving` only while a frame is still to come, so an idle window or a finished animation asks for no frames; nothing polls or sleeps. `Render` and `Check` run at clock 0 and draw frame 0.
+
+## 11.116
+
+Additive. Closes #299 and #301 together with Console.Lib's `IsCellGrid` change.
+
+- `Layout.IconKind.InPlay` (a play triangle) and `Everything` (a stack of layers) are appended after `Night`, each an embedded 16-unit SVG with a cell glyph; `Canvas` is the one 11.115 added. New baseline: `iconset_filters_sheet.png`.
+- `Node.CellForm` (set with `OrInCells`) and the default interface member `IMeasureContext<T>.IsCellGrid` (false): the engine swaps the cell form in whole, in measure and arrange, float and int, when the context says it is a cell grid. Every existing context arranges as before. On a cell grid a parent reads the cell form's own `Width`/`Height`, so a sizing set on the declared node (`.WStar()`, `.HFixed(...)`) applies to the pixel form only.
+- `Builder.Segmented` carries a cell form on every overload: one row of bare segments, no inset, track border or radius, each segment its own fill (chosen `SeparatorStrong`, others `HeaderBg`, hover `Separator`; locked as the pixel form), every word drawn and every segment its own hit. Its narrow form is icon-only. The pixel form is unchanged.
+
+## 11.115
+
+Additive. Fifteen new `Layout.IconKind` members are appended after `Spinner` (no existing value moves), each an embedded 16-unit SVG drawn by the existing `IconSet` path, with a cell glyph in `IconGlyphs.For`:
+
+- Desktop, Laptop, Tablet, Phone and Terminal (frame sizes, #300), Rotate and Pointer (#307).
+- Copy, Help, Refresh, Link (pilot's Connect), OpenInWindow, Log, Canvas and Night (row actions, #151). `Close` already exists and is reused.
+
+Refresh is kept apart from Rotate, OpenInWindow from OpenInPage, and Night (a moon with a star) from ThemeDark; `IconSetTests` pins each pair. New baselines: `iconset_devices_sheet.png` and `iconset_actions_sheet.png`.
+
+Consumer follow-up: Console.Lib's cell glyph mapping and its `EveryIconKindHasAGlyph` must name every new kind; pilot adopts the marks.
+
+## 11.114
+
+**BusyButton sizes itself and can rest disabled (#352).** Additive; the 11.113 signature stays in the assembly as an overload that forwards.
+- `Builder.BusyButton` with no `width` is as wide as the engine measures its widest state (rest label; spinner and busy label; spinner and stopping label; tick and done label, each with the Standard padding), never under 140 design units, and every state takes that one width. An explicit `width` still wins. The new overload takes `float? width = null` and `string? disabledReason = null`.
+- `disabledReason` at Rest and Failed gives the flat, dimmed, press-less button with the reason as tooltip, as `Builder.Button`; it is ignored at Busy, Stopping and Done.
+- The width sizer is built from empty text runs carrying the other states' words in `Content.Text.WidthSample`, so no host (pixel or cell) paints a hidden label; `BusyButtonTests` pins that every painted word is one the state draws.
+- Tests: `BusyButtonTests` (equal measured width of every state at two font sizes, an explicit width wins, the disabled rest and failed).
+- `InputKey.Menu` (#162): the Menu / Application key (VK_APPS, SDL Scancode.Application), appended after `Grave` so every existing value is unchanged. Shift+F10 is the other context-menu key. Hosts map it themselves (Console.Lib and SdlVulkan.Renderer are follow-ups).
+- Table column grips can be seen (#215): init-only `TableStyle.DividerLine` and `DividerHover` (null derives a rule from `HeaderText`: 0xA0 alpha idle, above 3:1 on the dark and light header fills; a host passing `DividerLine` owns its contrast; 0xE0 alpha on hover). Every grip that can drag (`GripAfter` and a draggable pair) draws a rule one SURFACE pixel wide (its design width is the inverse of the arranged scale), centred in the gap over the header's height, brightening while the pointer is over the grip and while that divider's drag is live (`TableColumnWidths.DraggingDivider`, set on the press that starts a drag and cleared on release); the grip declares a transparent hover fill so entering and leaving it changes `LayoutDamage`'s signature and a repaint-gated host redraws; a gap with no grip draws nothing. The grip's hit, cursor, `OnArranged` and double-click fit are unchanged, and `GroupedTreeTable` gets it through the same header. A cell host gives the rule its ordinary Fixed-extent mapping (Console.Lib should look at the grip: a 1/scale Fixed rule can fill the whole gap). Tests: `TableGripRenderTests`. Consumer follow-up: pilot's `ListTable` passes its theme's colours.
+- `Builder.Markdown` draws code fence lines and inline code spans in `TextFace.Mono` (#152); ordinary text and math stay in the UI face.
+- `Node.Split.MinSecondExtent` (init-only, design units, mapped like `FirstExtent`; `WithMinSecondExtent(min)` sets it) (#237): the second pane keeps that minimum and the first pane gives way, in the arrange and in the divider drag's limit alike, never below zero. A split smaller than divider plus minimum gives the second pane what is left. No constructor change. Consumer follow-up: tianwen's `ImageRendererBase.FileListExtentThatLeavesTheInfoPanelItsWidth` can drop its hand clamp.
+- A popover (an `Anchored` with an anchor, placed Top or Bottom) is capped to the room the anchor leaves on its placed side (the roomier side when it may flip), so a tall menu is cut there instead of drawn off the surface. Content that fits is laid out as before. Tests: `LayoutSplitResizeTests`, `LayoutPopoverTests`.
+- Measure memo tidy-ups from the DIR170 review (#195): `LayoutScrollCullTests` pins the second frame of a keyed list whose scroll bar shows (top, middle, end); the per-thread per-call table is dropped, not just cleared, at the end of a pass that grew it past 4096 entries, so one huge pass does not keep that capacity for the thread's life; `PixelMeasureContext.MeasureKey`'s doc says it holds the renderer and fallback resolver strongly for the life of a cached node.
+
+**Toast ink reaches AA on the tinted fill actually drawn, in every palette including a dark red night one (#304, #305), and the notifications bell can live on a tab (#309, #322, #280).** Additive, no binary break (init-only members, a new `PlainButton` overload).
+- New `NotificationsColors.TintAmount` (default 0.15) and `ToastInk` (default null, a host's own ink, drawn as stated). `TintedFill` backs the tint off toward `Raised` in tenths where that lets the ink keep 4.5:1 unchanged.
+- New `TextOn(fill)`, `BodyOn(fill)` and `CrossOn(fill)`: `Text` (or `Body`) when it reaches 4.5:1 (the cross 3:1) on the fill, else moved toward whichever of black or white contrasts more, in tenths, so a red ink stays as red as AA allows. `DimOn` falls back to `TextOn` when even `Text` misses. A night palette (`Text` 200,0,0) misses 4.5:1 even on black, so the ink moves; lowering the tint alone could not reach AA.
+- The toast title, message, source, time, plain buttons and the Close cross, and the rows of the list (on `Card`), draw through these. New overload `NotificationsLayout.PlainButton(label, colors, style, hit, run, fill)` for a host's own plain buttons on a tinted card; the old one is unchanged.
+- New init-only `Notification.HostDismiss` (default false, #309): the library draws no Dismiss in the toast or the page row when the host's own `Row` carries one; with no other button, no empty button row is added.
+- A toast's button row that does not fit one line now takes a narrow form (`OrWhenNarrow`, #322): the wrap spans the body from its left edge, so every line starts there. A row that fits on one line stays right-aligned, unchanged.
+- Tests: `NotificationsColorsTests` (night, dark, light and one-hue, every severity, against `TintedFill` as drawn); new night baselines `notifications_toast_look_night.png` and `_night_narrow.png`.
+- Edge handle and bar modes (#280 items 1 to 3), opt in so a host on today's API gets today's tree: init-only `NotificationsStyle.EdgeHandle` (default false), `HandleWidth` 26, `HandleHeight` 80, `HandleIconSize`, and `Theme` (the header pin is an `IconToggle` drawn from it; null leaves the pin out). On, `Build` adds a floating overlay tab (no layout room) at the window's right edge, vertically centred, `CaretLeft` while collapsed and `CaretRight` on the open bar's left edge, with a tooltip and the toggle key (when `StripWidth` is 0). Its hit is `NotificationHit(NotificationPart.Handle)`, which a page-wide sweep reads as a floating overlay; `NotificationPart.Pin` is the header pin.
+- New `NotificationsHandleTint` (Neutral, New, NeedsYou), `NotificationsLayout.HandleTint(feed, state)` and `NotificationsColors.HandleColors(tint)`: fill from `Surface`, `Accent` or `Warn`, moved toward `Text` until it reaches 3:1 on `Page`, the chevron 3:1 on that fill. New init-only `NotificationsColors.Accent` (default `Info`; `From(UiPalette)` takes `UiPalette.Accent`).
+- New `NotificationsState.Mode` (`NotificationBarMode` Over or Docked), `TogglePin()`, `NewWhileCollapsed` (held, cleared on open) and `Observe(feed)` (call once per frame), and `NotificationFeed.PostedCount`. Over, the open bar is a declared modal: a press outside collapses it. Docked, the page is a Star and the bar is fixed at `BarWidth`.
+- Tests: `NotificationsEdgeHandleTests` (float and cell arrange, routed presses, tints, contrast in night, dark, light and one-hue); new baselines `notifications_handle_neutral.png`, `_new.png`, `_needsyou.png` and `notifications_bar_docked.png`.
+- A tab carries a tint and a count (#280 item 4): init-only `TabItem.Tint` (`TabTint` None, New, NeedsYou; default None) and `TabItem.Badge` (`int?`; 99 and over read "99+", zero draws nothing), so `default(TabItem)`, its constructor and `Deconstruct` are unchanged. `ITabStripSource` gains default members `Tint(index)` and `Badge(index)` (an outside implementer compiles and loads as before); `TabItemsSource` answers them, and a changed tint or count rebuilds a kept strip. `TabStripTree` draws the tint as a band on the tab's inner cross edge (the accent keeps the outer one) and the badge as a pill after the label in the tint colour (the accent when only a badge is set), widening the tab; a uniform rail cell draws the band and no pill, and a cell surface (no border) draws the pill. New `TabBarColors.NewTint` / `NeedsYouTint` (default the accent and amber; `FromPalette` takes `UiPalette.Accent` and `Warn`, the roles the handle uses, so night stays red), `TintMark(tint, plate)` (moved toward white or black in tenths until 3:1 on the plate, every palette) and `BadgeInk(fill)` (black or white, at least 4.5:1).
+- New `NotificationsLayout.BellTab(feed, state)` gives the tint and count for a host's tab from the feed (the `HandleTint` rule and `BellCount`), so a rail or strip carries the one bell; `StripWidth` 0 already returns the page with no `Dock` (now pinned by a test). Tests: `TabItemTintTests`; baselines `tab_tint_badge_dark.png`, `_light.png` and `_night.png`. Fixes in review: the collapsed handle is laid under the toasts so a toast's edge and Close cross win the press; `HandleColors` ink no longer follows `ToastInk`; `Observe` learns a restored feed on its first call instead of calling it new; `ToastInk` covers title, message, plain buttons and cross, while the source and time lines keep `Dim`. Closes #304, #305, #309, #322, #280.
+
+## 11.113
+
+**A task's steps, each marked where it is: `Builder.StepList`, `Builder.StepMark` and `Builder.Spinner`.** Additive, no binary break.
+- New `Builder.Spinner(theme, size = 14, stopping = false)`: the accent arc turning on a `SeparatorStrong` ring, `size` design units square, the arc in `DimText` when stopping. It is the mark `Builder.BusyButton` draws, which now builds its spinner through it, so the two cannot drift. Like the busy button's, it moves with the motion clock and raises `IsMoving` while painted.
+- New `StepPhase` (None, Pending, Running, Stopping, Done, Failed, Skipped) and `Builder.StepMark(phase, theme, size)`: nothing with its room kept, the spinner's empty ring, the spinner, the dimmed spinner, a Success tick, an Error warning, a DimText dash. One mark for every list or tree that says where a task's steps are; the ring a step waits with is the ring its spinner turns on. The tick, the warning and the dash ink three quarters of the box, centred, so they weigh what the ring does.
+- New `StepListItem(Label, Phase)` and `Builder.StepList(steps, theme, fontSize, numbered = true)`: the steps one to a row, each after its mark and its number, the step under way in BodyText and the rest in DimText. Every row keeps its mark's room, so the names stand still as a run starts, moves on and ends. A name cut to its row carries its whole numbered label as a tooltip. A later field of `StepListItem` is an init-only property.
+- Nothing a consumer already draws changes: the busy button's tree and its pixel baseline are as before.
+- Tests: `BusyButtonTests.A_spinner_alone_is_the_busy_buttons_mark_at_the_size_asked`; `StepListTests` (each phase's mark and ink and the glyphs' centred three quarters, the pending ring is the spinner's, the names stand still across phases, numbers and inks of the rows, exact row positions with no gap, the tooltip). Pixel baselines `step_marks_dark.png` and `step_marks_light.png`: every phase's mark at 16 and 24 units, with no text, so a font's hinting does not move them.
+
+Left to consumer flights: tianwen pins 11.113 for its Enhance popover's step list. A step tree with its own marks (tianwen's workbench) can take `StepMark`; its "stale" and "derived" states have no phase yet.
+
+## 11.112
+
+**pilot #1071: an inset button-group face keeps its label's row.** No binary break.
+- Fix: `Builder.ButtonGroup` with `InsetFraction < 1` split each segment 1/8, 3/4, 1/8 by star weight. On a grid of whole rows (a terminal) a one-row segment floors those to 0, 0 and 1, so the bottom spacer took the row and the face got none: pilot-tui's Flights view switch drew blank cells that still took clicks. The face's star band now carries a Min of the label's font size, so the engine's clamp gives it the row. Where the band is taller than the label already (a GUI pill, or a terminal segment of several rows) nothing moves. The opposite case does move: a GUI pill whose band is SHORTER than the font size (0.7 of an 18-unit row at 14) now grows to the label's height, so a pill can get taller. The floor is in design units and is the star's Min clamp, which goes through `ToSurfaceX`/`ToSurfaceY` (plain rounding), not `MapExtent`, so a tree authored in cells (one design unit a cell) must pass a `fontSize` in rows, and a `fontSize` that maps to 0 surface units under a pixel-authored cell context has no floor.
+- Tests: `LayoutButtonGroupTests` (a one-row inset segment on a cell grid gives its label the row at 0.75 and 0.6; a four-row one keeps its inset; the 30-unit pixel pill is still 18 units; icon faces on a one-row grid; a short pill grows to its label).
+
+Left to consumer flights: pilot pins 11.112 and checks its Flights view switch at `PixelAuthored` (one row high at 160x44 and 250x50).
+
+## 11.111
+
+**#349: a hovered focus row keeps its selection.** Additive, no binary break (init-only properties only).
+- New `Node.FocusHoverBackground` (init-only) with fluent `BgFocusHover(color)`. The painter now resolves the fill in this order: pressed, then focus and hover together (`FocusHoverBackground`, else `FocusBackground`), then hover, then focus, then `Background`. `LayoutDamage` signs and damages it consistently.
+- New `GroupedTreeTableStyle.FocusHoverFill` (init-only `RGBAColor32?`). When set it is declared on every row as `BgFocusHover`; when null no focus-hover fill is declared, and a hovered cursor row paints `FocusFill` through the painter's fallback.
+- Behaviour change for consumers: a row that declares both a hover fill and a focus fill used to show the hover fill when the pointer was over the cursor's row, so the selection vanished under the pointer. It now shows the focus fill (or `FocusHoverBackground` when declared) whenever both apply.
+- Tests: `FocusHoverBackgroundTests`, and a hovered cursor row in `LayoutGroupedTreeTableTests`.
+
+Left to consumer flights: Console.Lib's `CellLayout` must resolve the same order; SdlVulkan.Renderer needs a pin bump and a capture only; tianwen's lists should be checked.
+
+## 11.110
+
+**#347: a modal whose Top took its narrow form is still modal.** Additive.
+- Fix: a `Builder.Modal` whose Top took its `NarrowForm` is still modal. The painter claimed the modal only where the arranged node was Top by reference, but the engine arranges `Top.NarrowForm` in its place, so `Builder.ConfirmChoices` in its narrow form (11.109) consumed and dismissed nothing on a press outside the strip or on Escape. New `Node.IsArrangedFormOf(declared)`: true for the declared node or its `NarrowForm`, by reference, one level, the way any surface matches an arranged node against a declared one. The painter uses it; the full forms and every baseline are unchanged.
+- Tests: `ConfirmStripNarrowTests` (narrow `ConfirmChoices` below a clickable row: outside presses and Escape close it, its own chrome keeps it asking) and `ModalRoutingTests` (a generic modal with a narrow Top).
+
+Left to consumer flights: Console.Lib's `CellInputSurface.cs` (about line 183) has the same `ReferenceEquals(node, modalOverlay.Top)` match and should call `Node.IsArrangedFormOf` once it pins 11.110. tianwen (TIA2608) pins 11.110, and its `EquipmentSwitchTests` "elsewhere" case should then pass.
+
+## 11.109
+
+**#345: a confirm strip no longer draws its question over its own buttons in a narrow room.** Additive.
+- **The layout painter draws nothing for a text run the engine gave no room.** A content-capped Star text leaf (`WStarUpToContent`, which counts in its parent's natural width, so a zero is a squeeze) arranged 0 or less wide draws nothing under End, Start, Middle and Shrink. A plain `WStar` leaf at zero (`Builder.Checkbox`'s label in an Auto-width parent, which the engine arranges 0 wide though nothing squeezed it) is still drawn whole, as before. And, for any positive width, under End, Start and Middle a cut that leaves only the bare ellipsis draws nothing when that ellipsis is wider than the rect. Before, a width of 0 meant unconstrained and the whole run was drawn, and a few pixels gave an ellipsis wider than the rect; both spilled onto the neighbouring button. `TextTrim.None` still overhangs, a single character at a positive width is drawn whole, and `AZeroWidthRect_LeavesTheRunAlone` is reversed to `AZeroWidthRect_DrawsNoRun`, because a zero-width rect is a node with no room, not a request for the whole run. The public `TextFit.ForWidth`, `TrimToWidth`, `FitFontSize` and `FontFallbackResolver.FitEllipsis` keep their documented behaviour (zero is unconstrained) for direct callers such as `TabBar`.
+- **`Builder.ConfirmStrip` and `Builder.ConfirmChoices` take a narrow form** (`Node.NarrowForm`) whenever the room is narrower than the WHOLE question plus the buttons, and are exactly as before where the question fits whole. The question is never cut: it wraps over at most three lines (an ellipsis and the whole question as tooltip past that), above a right-aligned row of the buttons that wraps onto further rows, Cancel last. The same hits (`ListItemHit` indices), horizontal declared list, modal, double-click guard and focus ring apply in both forms. The narrow form is taller (Auto height), so a host gives the strip a row that can grow. No signature changed. The word-wrapping helper is now one internal `WrappedWords` shared with the notification rows, whose trees are unchanged.
+- **Tests and baseline.** `ConfirmStripNarrowTests`: geometry with a float and a cell context, input through `InputRouter`, and `Wireframe.Check` at the two tianwen scenarios; new baseline `confirm_narrow_dark.png`. No existing baseline moved (`prototype_sample_form_360x640.png` included). `ConfirmStripTests`' choices rigs are 900 wide now, because the camera question no longer fits the old 400 and would take the narrow form.
+- **Left to consumer flights:** tianwen drops `WireframeSweepTests.NarrowestHeld` for "equipment, an unsafe off asks" and "equipment, remove asks" once it pins 11.109. Console.Lib's cell painter keeps its own cut.
+
+## 11.108
+
+**#338: a scrolled list of ~300 rows cost ~95 ms to arrange and draw; a host can now keep its rows.** Additive.
+- **Paint already drew only what touches the viewport.** `PaintLayout` skips, registers and captures only nodes that intersect the scroll clip; `ScrolledListPaintCullTests` pins it, so a frame's draw cost is the visible rows' cost whatever the list's length (a full screen of Markdown painted in 5 to 11 ms flat at 30, 300 and 3000 rows).
+- **A repeat arrange measures only changed rows.** A scrolled stack keeps each child's resolved main extent on its `ListScrollController`, keyed by node reference, the available size and the context's `MeasureKey`, so unchanged rows take no measure-memo lookup and no per-pass arrays are allocated; a parent that measures the stack is served from the same kept extents. Before: arrange grew 1.9, 3.3, 17 and 50 ms at 30, 300, 3000 rows with 330 KB a frame at 300 rows and 525 KB at 3000. After: the lookups and allocation follow the arranged window (`ScrolledStackKeptExtentsTests`).
+- **`KeptRows<TId, TKey>`** keeps each row's `Layout.Node` while its key stands (`Row`, `EndFrame`, `Forget`, `Builds`), so a host that rebuilds its tree every frame still hits the memo and the kept extents. Rebuilt rows measured 385 to 423 ms and 42,800 `MeasureText` calls a frame at 300 Markdown rows, against 3 to 4 ms kept. The key is everything the build reads, including the theme generation.
+
+## 11.107
+
+**Text-stack footprint counters and host-settable caps, for a tiny always-resident app.** Additive; every default is unchanged, so an app that sets nothing behaves as before.
+- **Counters** (allocation-free reads): `RgbaImageRenderer.GlyphCache` (`GlyphCacheFootprint`: entries, bitmap bytes), `ManagedFontRasterizer.Footprint` (`RasterizerFootprint`: fonts, Type1 fonts, glyph rasters, identity memo entries) and `SdfFontAtlas.Footprint` (`AtlasFootprint`: pages, page edge, staging bytes, glyphs). `TextFootprintTests` pins them against a buddy-sized text set.
+- **Caps**: `RgbaImageRenderer.GlyphCacheMaxEntries` (default 65536) and `GlyphCacheMaxBytes` (default 256 MiB) bound the glyph cache; `ManagedFontRasterizer.IdentityMemoMaxEntries` (default 1048576) bounds the identity memo. Past a cap the oldest generation is dropped and a dropped glyph is rasterized again to the same pixels (tests compare a capped run with an uncapped one byte for byte). Misses are still never memoized. Setting a limit empties its cache. No record constructor changed.
+- **Tiny-app recipe** (doc comment of `SdfFontAtlas.DefaultInitialAtlasDim`): `initialPageDim: 512`, `maxPages: 4`. The first page stages 1 MiB against 4 MiB at the 1024 default (3 MiB saved), and four pages top out at 4 MiB against 64 MiB for 16 default pages. Passing them is the host's to do. Measured for the buddy set (56 distinct glyphs): one 512 page holds it, 256 takes three pages (768 KiB).
+- **Known gap: loaded fonts are counted, not weighed.** `RasterizerFootprint.Fonts` has no byte figure, so a file-loaded face (DejaVuSans is about 750 KB) is not in the numbers, and is likely the second-largest holder for a tiny app after atlas staging.
+- **`GlyphCacheMaxBytes` has a minimum** of 192 bytes (twice the per-entry overhead); below it the setter throws `ArgumentOutOfRangeException`.
+- **`RegisterPdfEncoding` now clears the whole identity memo**, not only that font's keys (the bounded cache has no per-key remove). Results are the same; a PDF host that registers encodings lazily, font by font, re-resolves the other fonts' glyphs after each registration.
+
+## 11.106
+
+**`Builder.ButtonGroup` can size every segment to the widest option.** Additive.
+- **`ButtonGroupStyle.EqualToWidest`, `ButtonGroupStyle.SegmentPadding` and `ButtonGroupOption<T>.WidthSample`**, all init-only, so no constructor changes shape. With `EqualToWidest` every segment is as wide as the widest option's measured content (its `WidthSample`, else its label, else its icon) plus `SegmentPadding` either side, so the group has an intrinsic width that the engine measures and arranges alike on a float and a cell surface. A disabled option counts toward the widest. `WidthSample` is for a segment whose word changes, so the group never moves; the label is still what is drawn.
+- `SegmentPadding` also applies outside `EqualToWidest`: a default (Star) group with a padding keeps its Star segments and the label gets that much less room each side.
+- **A set `SegmentWidth` wins** over `EqualToWidest`. An equal-to-widest group is a one-row `Grid` at Auto width; every other group builds the same tree as before.
+- **Baseline**: `button_group_equal_to_widest.png` (the words Off / Errors and safety / All warnings, full height with the first chosen, and inset 0.7 with radius 4 and the middle chosen), pinned by `ButtonGroupRenderTests`.
+- **Left to consumer flights**: tianwen's `SkyMapTab.BuildModeSwitch`, the transport bar's view switch (its changing stage words through `WidthSample`) and `NotificationsTab.AlertChoiceFit` drop their `Engine.Measure` and the `SegmentWidth` they thread through. The alert choice keeps its own shrink-when-narrow rule, which `EqualToWidest` does not do.
+
+## 11.105
+
+**DSN-1 v4, Apple-style switches: a switch, a confirm in place, a busy button, a restyled segmented control, and the two screens that compose them.** Additive, with two deliberate restyles of public controls (`Builder.Segmented`, and the 11.104 `Builder.Switch` in the v4 colours).
+- **`Builder.Switch` takes DSN-1 v4, as one switch** (`SwitchSize` Regular 40x22 and Small 30x16): 11.104 shipped `Builder.Switch` while this flight was out, so v4 is folded into it rather than shipped beside it. The 11.104 overload keeps its signature, geometry and label-in-the-hit; a new overload taking a required `SwitchSize` draws the sized switch with a state label (not a hit), locked (dimmed, value kept, reason as tooltip), changing (knob in the middle, no press), refused (an `Error` edge and the reason) and asking (a `Warn` ring). `SwitchStyle` keeps its 11.104 members and gains init-only optional ones (`OffHoverKnob`, `OffKnobEdge`, `LockedOnFill`, `LockedOnKnob`, `LockedOffFill`, `LockedOffEdge`, `LockedOffKnob`, `RefusedEdge`, `AskingRing`, each with an `*OrDerived` accessor). **The 11.104 switch is restyled on purpose**: `ControlStyles.For` now gives it the v4 colours from palette roles (on the `Accent` track, off a `HeaderBg` track with a `SeparatorStrong` edge and a `DimText` knob in a dark palette, the off knob lightening under the pointer, a light palette outlining it), so its baselines `switch_states_dark.png` and `switch_states_light.png` change; `SwitchStyle.From` (no palette) is unchanged. The v4 look replaces the 11.104 rule that a knob reads at 3:1 on its track (white on tianwen's orange is about 2.9:1, as the design draws it): on and off are told apart by the knob's side and the track's fill, and `SwitchTests` now pins the v4 roles instead (`A_palette_theme_draws_the_DSN1_v4_roles_and_on_and_off_differ_by_more_than_the_knob`). The showcase baselines (`prototype_showcase_*_560x480.png`, twelve) change with it. Both overloads slide the knob on a press and back when refused; a knob lands on its new side when a later paint finds `MotionMilliseconds` unmoved, so a host that has not wired the clock never shows the wrong value.
+- **`Node.HitHoverBackground`** (`BgHoverWithHit`, init-only): a fill a part of a control takes while the pointer is over the nearest enclosing hit, so the switch's knob and the busy button's Stop square light with their whole control.
+- **Motion clock and `IconKind.Spinner`**: `WindowUiSettings.MotionMilliseconds`, `ReducedMotion` and `IsMoving`, set once per frame by the host beside `CaretPhase` (`MotionClock.MillisecondsAt(TimeProvider)`). The spinner is an arc that turns (slower under reduced motion) and the knob's slide reads the same clock. `LayoutDamage.PaintSignature` carries no motion: a host that gates repaint on empty damage must still repaint while `IsMoving` is true, or the spinner never turns and the knob never slides.
+- **`Builder.ConfirmStrip`, `Builder.ConfirmChoices`, `ButtonKind.Destructive`**: a button that on its first press turns, in its own place, into a question with the confirming button after it and Cancel last; the caller-held `ConfirmState` owns the asking state, Escape, the press elsewhere, keyboard focus on the confirming button and the double-click rule. `ConfirmStrip` takes an optional `width`: given one, the question takes the room left over, so the gap opens between it and the confirming button as the confirm screen draws it. The confirming button keeps its focus ring while asking, on purpose: it holds the keyboard (Enter confirms) and a ring is how every themed control shows that; the design's still render has no keyboard to show. `ConfirmChoices` is the form placed under a row (Warm, then off; Off now; Cancel). A destroying action rests with its label in `Error`. An asking strip closes the modal claim where Top's subtree ends (`ModalClaim.RegionEnd` / `NodeEnd`, init-only), so rows painted after it take no press and a press on them only closes the question.
+- **`Builder.BusyButton`** (`BusyState`, `BusyPhase`): rest; busy with a Stop segment joined to its left edge; hover on Stop (the square itself turns `Error`); counted in steps; past its estimate; stopping; cannot be stopped; done (with the caller's `doneLabel`, "Solved" in the fixture); failed. The Stop segment's hit is the optional `stopHit`, else the caller's `hit` action with "/stop" after it, so two buttons with one label never share a Stop; the prototype builder keys each by its `key` or its path.
+- **`Builder.Segmented` is restyled on purpose**: one rounded `HeaderBg` track, the chosen option a raised `SeparatorStrong` pill in `BodyText`, the others `DimText`, a faint pill on hover, locked dimming the whole control, and keyboard focus ringing the track. The accent is left for "on" and the primary action. The signature stays for binary compatibility; overloads add `lockedReason` and `fillTrack` (the segments share the track equally, as tianwen's rows draw it). The track's focus ring also shows after a mouse press until a press elsewhere (the list's "last pressed" rule), so every click on a restyled consumer group rings it. `ButtonGroup` is untouched.
+- **`InputRouter.AfterPaint`** walks the painted nodes for declared lists only when a widget painted since the last call or the widget list changed; an idle call reuses the last walk (a press refreshes it as before). After a paint it is one pass over the painted nodes, the only way to learn which lists the new frame holds.
+- **`Builder.SettingRow` given no `onClick` and a `SettingTrailing.Of` node** registers no hit and takes no hover, pressed or focus fill, so only the trailing control is the hit ("only the switch flips the preference"). A row with an `onClick` behaves as before. A consumer's row with no `onClick` no longer lights under the pointer.
+- **Prototype kinds**: `segmented` and `busyButton` are new, and the 11.104 `switch` kind takes `switchSize` (rather than `size`, which is the dock extent), `stateLabel`, `locked` and `changing`; any of them draws the sized switch, and without them it is the 11.104 switch with `label` in its hit. Documented in `prototype-format.md`. The loader's message for a `bind` on a kind that has none names `segmented` too.
+- **Fixtures**: the settings and equipment screens are composed as one card per group with hairlines between rows, and the confirm fixture's Rest and Hover cards draw an 84-unit button as the prototype tree declares, where the still render fills the card at 126 (a deliberate difference); the segments, switch, confirm and busy fixtures use tianwen's Dark palette (an accent-orange focus ring).
+- **Baselines added**: `switch_v4_states_dark.png`, `switch_v4_sizes_themes.png`, `confirm_states_dark.png`, `confirm_camera_choices.png`, `busy_states_dark.png`, `segmented_states.png`, `segmented_tianwen_rows.png` (selecting Linear, Off and Dark as the render does), `screen_settings_dark.png`, `screen_settings_locked_dark.png`, `screen_equipment_dark.png`. **Changed**: `segmented_wide.png`, `segmented_narrow.png` (the Segmented restyle), `switch_states_dark.png`, `switch_states_light.png` (the 11.104 switch in v4 colours).
+- **Left to consumer flights**: tianwen's adoption (`ConfigFieldKind.BoolToggle` and the polar rows, the equipment connect, its steppers and Start session, Remove, Sun Goto, Abort and the cooled camera's Off through `ConfirmStrip`, plate solve, autofocus and catalogue update through `BusyButton`, the stretch, recenter and theme groups through `Segmented`); Console.Lib's glyph for `IconKind.Spinner` (`EveryIconKindHasAGlyph`); and each host setting `WindowUiSettings.MotionMilliseconds` and asking for a frame while `IsMoving`.
+
+## 11.104
+
+**The prototype vocabulary for the workbench design (#330), and the controls under it.** Additive.
+- **`Builder.Switch`**: the themed on/off switch (#156), a track and knob with the accent track when on, drawn from
+  `UiTheme.Controls` alone.
+- **Text weight and face**: `Content.Text` takes a `Weight` (bold) and a `Face` (monospace, the DIR.Lib half of #152).
+- **Hover-reveal**: a node can show only while its row is hovered or selected (a tree row's run button).
+- **Prototype kinds and properties**: `button` by `style` (accent, standard, subtle, link), `switch`, `tree` and
+  `treeRow` (depth, mark, note, hover-revealed trailing action, selection), `tabs` (selected tab underlined in the
+  accent), `table` and `tableRow` (a header, columns that line up, row hover); `hoverBackground`, `revealOnHover`,
+  `selectedWhen`, `doubleAction` (double-click and Enter), and text `weight`, `face` and `style` (body, heading, label).
+- **Faces reach the prototype**: `PrototypeFaces` (body, bold, mono, bold mono) with new `Prototype.Check`, `Prototype.Render`
+  overloads and a `PrototypePlayer<TSurface>` constructor taking a `PrototypeFaces` (no optional parameter was added to an existing method). With no font path the platform
+  faces are used; see `prototype-format.md`. Before this a bold run and a mono run drew in the body face in every prototype
+  render.
+- **Enter reaches tree and table rows**: both are declared lists (a `ListCursor` per container, `ListItemHit` rows, a focus
+  ring), so Up, Down and Enter work; Enter runs a row's `doubleAction`, else its action. A node with a `doubleAction` and
+  no `action` now registers a hit, so its double-click works. Tree row hit ids carry the tree's path, so two trees that
+  share a key no longer share an id, and a tab no longer repeats its label as a tooltip.
+- **Behaviour changes for existing callers**: `Builder.Button(opens: true)` draws a `›` text leaf instead of the
+  `IconKind.CaretRight` icon (cell hosts now draw `›` where they drew `▶`), and a prototype `hstack` centres its
+  children vertically. `Prototype.Check`, `Prototype.Render` and a `PrototypePlayer<TSurface>` with no font path now draw the body
+  in `PrototypeFaces.Platform()` (Arial, else the system face) where they drew in the platform monospace face, so text
+  widths in an existing check run move. A tree row's name is one line that ends in an ellipsis when the row is too narrow,
+  with the whole name as the row's tooltip, where a long name was clipped at the row's edge.
+- `PrototypeShowcaseTests` loads one workbench-like prototype using all of it, checks it at every target and pins
+  baselines of rest, hover, row hover, pressed and selected on a dark and a light palette.
+
 ## 11.103
 
 **Less render-thread garbage from a painted layout.** Traced in the PDF viewer while panning (26 s, render thread):

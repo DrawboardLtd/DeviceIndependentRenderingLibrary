@@ -7,6 +7,7 @@ namespace DIR.Lib.Tests;
 /// A subtree's measure is kept across frames, keyed by node reference, available size and the context's key, and within one
 /// pass no child is measured twice at the same available size (DIR.Lib #170, part 2).
 /// </summary>
+[Collection(MeasureCountCollection.Name)]
 public class LayoutMeasureMemoTests
 {
     private static readonly Layout.Size<float> Room = new(200f, 1000f);
@@ -165,6 +166,34 @@ public class LayoutMeasureMemoTests
 
         narrow.Height.ShouldBeGreaterThan(wide.Height);
         wideAgain.ShouldBe(wide);
+    }
+
+    [Fact]
+    public void ThePerCallTableIsDroppedAfterAHugePassAndKeptAfterANormalOne()
+    {
+        var ctx = new CountingContext();
+        var size = new Layout.Size<float>(1f, 1f);
+
+        static void Pass(int entries, CountingContext ctx, Layout.Size<float> size)
+        {
+            Layout.MeasureMemo<float>.Enter();
+            try
+            {
+                for (var i = 0; i < entries; i++)
+                {
+                    Layout.MeasureMemo<float>.Store(Layout.Builder.Spacer(), size, ctx, null, size);
+                }
+            }
+            finally
+            {
+                Layout.MeasureMemo<float>.Exit();
+            }
+        }
+
+        Pass(10, ctx, size);
+        Layout.MeasureMemo<float>.HasCallTable.ShouldBeTrue("a normal pass keeps its table, cleared");
+        Pass(Layout.MeasureMemo<float>.CallTrimThreshold + 1, ctx, size);
+        Layout.MeasureMemo<float>.HasCallTable.ShouldBeFalse("a huge pass does not keep its capacity for the thread's life");
     }
 
     private sealed class CountingContext : Layout.IMeasureContext<float>

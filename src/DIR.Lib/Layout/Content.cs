@@ -78,6 +78,24 @@ public abstract record Content
         /// region, a trailing arrow included, underlines its text. For a hyperlink. The pixel painter honours it; Console.Lib's cell painter does not yet.
         /// </summary>
         public bool UnderlineOnHover { get; init; }
+
+        /// <summary>
+        /// The weight of the run: <see cref="TextWeight.Regular"/> (the default, drawn exactly as before) or
+        /// <see cref="TextWeight.Bold"/>, for a heading or a section label. The pixel painter resolves it to
+        /// the bold face the widget was given (<see cref="WindowUiSettings.BoldFontPath"/>) and measures with it,
+        /// and falls back to the regular face when none is set, so a host that supplies no bold face draws and
+        /// measures as it always did. Console.Lib's cell painter may map it to SGR bold; init-only, so the
+        /// record's constructor keeps its shape.
+        /// </summary>
+        public TextWeight Weight { get; init; } = TextWeight.Regular;
+
+        /// <summary>
+        /// The face of the run: <see cref="TextFace.Ui"/> (the default) or <see cref="TextFace.Mono"/>, for a
+        /// command line, a path or a code sample (<see cref="WindowUiSettings.MonoFontPath"/>; falls back to the
+        /// regular face when none is set). A non-Ui face is drawn with that face alone: the widget's fallback
+        /// chain is built around the Ui face and is not applied to it.
+        /// </summary>
+        public TextFace Face { get; init; } = TextFace.Ui;
     }
 
     /// <summary>A fixed-size piece (icon, swatch, separator, spacer) -- intrinsic size is <paramref name="Width"/> x <paramref name="Height"/> design units. The painter fills it only when <see cref="Color"/> is non-transparent, so a transparent Box is a pure spacer.</summary>
@@ -86,6 +104,16 @@ public abstract record Content
         /// <summary>Fill colour. Default transparent => the painter draws nothing (spacer).</summary>
         public RGBAColor32 Color { get; init; }
     }
+
+    /// <summary>
+    /// A picture (a decoded bitmap or a vector drawing) drawn into the node's content rect by <paramref name="Fit"/>.
+    /// Its intrinsic (Auto) size is the picture's own size in design units. A pixel surface draws it; a CELL surface
+    /// (Console.Lib) paints nothing for it yet, and a host that needs one there gives the node a fallback itself.
+    /// A new content type rather than a parameter on an existing record, so no published constructor changes.
+    /// </summary>
+    /// <param name="Source">The picture, kept by the caller: the painter asks it for pixels every frame.</param>
+    /// <param name="Fit">How the picture sits in the rect when their proportions differ.</param>
+    public sealed record Image(PictureSource Source, ImageFit Fit = ImageFit.Contain) : Content;
 
     /// <summary>
     /// A small pictogram named by MEANING, so that each surface can draw it the way that surface actually
@@ -375,6 +403,26 @@ public abstract record Content
     public sealed record Fill(float MinWidth = 0f, float MinHeight = 0f, string? Key = null) : Content;
 }
 
+/// <summary>The weight of a <see cref="Content.Text"/> run.</summary>
+public enum TextWeight
+{
+    /// <summary>The ordinary weight of the face.</summary>
+    Regular = 0,
+
+    /// <summary>Bold: a heading or a section label.</summary>
+    Bold,
+}
+
+/// <summary>The face of a <see cref="Content.Text"/> run.</summary>
+public enum TextFace
+{
+    /// <summary>The interface face the widget draws its text with.</summary>
+    Ui = 0,
+
+    /// <summary>A monospace face: a command line, a path, a code sample.</summary>
+    Mono,
+}
+
 /// <summary>
 /// The pictograms a <see cref="Content.Icon"/> can name. Deliberately a small set that grows only by
 /// appending: every kind costs a drawing in the pixel painter AND a glyph choice in every cell painter
@@ -564,4 +612,98 @@ public enum IconKind
 
     /// <summary>Compare mode "changes": two opposed arrows, before and after. Embedded SVG outline.</summary>
     CompareChanges,
+
+    /// <summary>
+    /// A short arc that turns: "this is working". Drawn by the pixel painter from the window's motion clock
+    /// (<see cref="WindowUiSettings.MotionMilliseconds"/>), about one turn a second and slower under
+    /// <see cref="WindowUiSettings.ReducedMotion"/>, and it raises <see cref="WindowUiSettings.IsMoving"/> while it is
+    /// painted. Appended last so the values of the earlier members do not move.
+    /// </summary>
+    Spinner,
+
+    /// <summary>A desktop monitor on a stand: the Desktop frame size (#300, pilot's Designs page frame toolbar). Embedded SVG outline.</summary>
+    Desktop,
+
+    /// <summary>A laptop, a screen over a wider base: the Laptop frame size (#300, pilot's Designs page frame toolbar). Embedded SVG outline.</summary>
+    Laptop,
+
+    /// <summary>A tablet, a tall frame with a round home mark: the Tablet frame size (#300, pilot's Designs page frame toolbar). Embedded SVG outline.</summary>
+    Tablet,
+
+    /// <summary>A phone, a narrow tall frame with a home bar: the Phone frame size (#300, pilot's Designs page frame toolbar). Embedded SVG outline.</summary>
+    Phone,
+
+    /// <summary>A prompt box, a frame holding a &gt; and a cursor: the Terminal frame size (#300, pilot's Designs page frame toolbar). Embedded SVG outline.</summary>
+    Terminal,
+
+    /// <summary>Swap a frame's sides: a frame with a turning arrow, unlike a refresh mark (#307, pilot's Designs page frame toolbar). Embedded SVG outline.</summary>
+    Rotate,
+
+    /// <summary>A crosshair pointer: "Point at this" (#307, pilot's Designs page toolbar). Embedded SVG outline.</summary>
+    Pointer,
+
+    /// <summary>Two overlapping sheets: Copy (#151, pilot's row actions). Embedded SVG outline.</summary>
+    Copy,
+
+    /// <summary>A question mark in a circle: Help (#151, pilot's row actions). Embedded SVG outline.</summary>
+    Help,
+
+    /// <summary>Two arrows chasing round a circle: Refresh (#151, pilot's row actions). Unlike <see cref="Rotate"/>, it holds no frame. Embedded SVG outline.</summary>
+    Refresh,
+
+    /// <summary>Two chain links: pilot's Connect (#151, pilot's row actions). Embedded SVG outline.</summary>
+    Link,
+
+    /// <summary>A window frame with an arrow leaving its corner: open in a window (#151, pilot's row actions). Unlike <see cref="OpenInPage"/>, it draws a title bar. Embedded SVG outline.</summary>
+    OpenInWindow,
+
+    /// <summary>A sheet with lines of text: Log (#151, pilot's row actions). Embedded SVG outline.</summary>
+    Log,
+
+    /// <summary>A free-form board with a sketched line: Canvas (#151, pilot's row actions). Embedded SVG outline.</summary>
+    Canvas,
+
+    /// <summary>A moon with a star: the night view (#151, pilot's row actions). Kept apart from <see cref="ThemeDark"/>, whose plain crescent says "dark theme", not "night". Embedded SVG outline.</summary>
+    Night,
+
+    /// <summary>Something moving: a solid play triangle. Pilot's In play filter (DIR.Lib #299). Embedded SVG outline.</summary>
+    InPlay,
+
+    /// <summary>All of it: a stack of three layers. Pilot's Everything filter (DIR.Lib #299). Embedded SVG outline.</summary>
+    Everything,
+}
+
+/// <summary>How a <see cref="Content.Image"/> sits in a rect whose proportions are not its own.</summary>
+public enum ImageFit
+{
+    /// <summary>The whole picture, proportions kept, as large as fits and centred; the rest of the rect is left bare.</summary>
+    Contain,
+
+    /// <summary>Proportions kept, large enough to cover the rect, centred; what overflows is clipped to the rect.</summary>
+    Cover,
+
+    /// <summary>Stretched to the rect, proportions not kept.</summary>
+    Stretch,
+}
+
+/// <summary>Where a picture lands in a rect for an <see cref="ImageFit"/>: one rule, shared by every painter and the tests.</summary>
+public static class ImagePlacement
+{
+    /// <summary>
+    /// The rect the picture is drawn into, in the rect's own units. <see cref="ImageFit.Contain"/> is inside
+    /// <paramref name="bounds"/>, <see cref="ImageFit.Cover"/> may overflow it (the painter clips to the bounds), and
+    /// <see cref="ImageFit.Stretch"/> is the bounds. A picture or a rect with no area gives an empty rect.
+    /// </summary>
+    public static RectF32 Place(ImageFit fit, float pictureWidth, float pictureHeight, RectF32 bounds)
+    {
+        if (!(pictureWidth > 0f) || !(pictureHeight > 0f) || !(bounds.Width > 0f) || !(bounds.Height > 0f))
+            return new RectF32(bounds.X, bounds.Y, 0f, 0f);
+        if (fit == ImageFit.Stretch) return bounds;
+        var sx = bounds.Width / pictureWidth;
+        var sy = bounds.Height / pictureHeight;
+        var s = fit == ImageFit.Cover ? MathF.Max(sx, sy) : MathF.Min(sx, sy);
+        var w = pictureWidth * s;
+        var h = pictureHeight * s;
+        return new RectF32(bounds.X + (bounds.Width - w) / 2f, bounds.Y + (bounds.Height - h) / 2f, w, h);
+    }
 }

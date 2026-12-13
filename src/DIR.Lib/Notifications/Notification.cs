@@ -59,10 +59,16 @@ namespace DIR.Lib.Notifications
         /// The host's own buttons for a staying toast, drawn in the button row after the action (if any) and before
         /// Dismiss, so they share its height, padding, radius and middle. Evaluated every frame like <see cref="Row"/>,
         /// so a host can show a working or done state. Build them with <see cref="NotificationsLayout.PrimaryButton"/>
-        /// and <see cref="NotificationsLayout.PlainButton"/>. Staying toasts only; a fading toast has no button row. The buttons stay right-aligned on one row while they fit and wrap onto further rows past the card.
+        /// and <see cref="NotificationsLayout.PlainButton(string, NotificationsColors, NotificationsStyle, HitResult, Action)"/>. Staying toasts only; a fading toast has no button row. The buttons stay right-aligned on one row while they fit and wrap onto further rows past the card.
         /// Init-only, never a constructor parameter, so the record's constructor keeps its shape.
         /// </summary>
         public Func<IReadOnlyList<Layout.Node>>? Buttons { get; init; }
+
+        /// <summary>
+        /// True when the host's own <see cref="Row"/> carries its Dismiss, so the library draws none in the toast or the page row (#309).
+        /// When nothing else is in the button row, no empty row is added.
+        /// </summary>
+        public bool HostDismiss { get; init; }
     }
 
     /// <summary>A toast on screen: the notification and, for a fading one, how much of its time is left.</summary>

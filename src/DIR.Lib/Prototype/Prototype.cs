@@ -45,6 +45,9 @@ public static partial class Prototype
         // (target screen id, path of the action) per screen index.
         private readonly List<List<(string Target, string Path)>> _gotos = [];
         private HashSet<string> _keys = [];
+        private Dictionary<string, string> _keyOwners = new(StringComparer.Ordinal);
+        private Dictionary<string, string> _idOwners = new(StringComparer.Ordinal);
+        private Dictionary<string, string> _idPaths = new(StringComparer.Ordinal);
         private List<(string Target, string Path)> _currentGotos = [];
 
         private void Add(string path, string message) => Problems.Add(new PrototypeProblem { Path = path, Message = message });
@@ -203,8 +206,9 @@ public static partial class Prototype
                     }
                 }
                 if (!hasName) { Add(tp + ".name", "missing: the target's name"); ok = false; }
-                if (!hasW) { Add(tp + ".width", "missing: the target's design width"); ok = false; }
-                if (!hasH) { Add(tp + ".height", "missing: the target's design height"); ok = false; }
+                // A name alone is a target with no size, for the host to resolve; only one of the two is a problem.
+                if (!hasW && hasH) { Add(tp + ".width", "missing: the target's design width (give both width and height, or neither)"); ok = false; }
+                if (!hasH && hasW) { Add(tp + ".height", "missing: the target's design height (give both width and height, or neither)"); ok = false; }
                 if (ok) targets.Add(new PrototypeTarget { Name = name, Width = (float)w, Height = (float)h, Scale = (float)scale });
             }
             if (i == 0) Add(path, "targets, when given, needs at least one target");
@@ -220,6 +224,9 @@ public static partial class Prototype
         private PrototypeScreen? ReadScreen(JsonElement s, string path, Dictionary<string, int> ids, int index)
         {
             _keys = new HashSet<string>(StringComparer.Ordinal);
+            _keyOwners = new Dictionary<string, string>(StringComparer.Ordinal);
+            _idOwners = new Dictionary<string, string>(StringComparer.Ordinal);
+            _idPaths = new Dictionary<string, string>(StringComparer.Ordinal);
             _currentGotos = [];
             _gotos.Add(_currentGotos);
 
@@ -255,7 +262,7 @@ public static partial class Prototype
                         break;
                     case "root":
                         hasRoot = true;
-                        root = ReadNode(p.Value, pp);
+                        root = ReadNode(p.Value, pp, null);
                         break;
                     default:
                         Add(pp, $"unknown property '{p.Name}' (a screen has id, title and root)");
@@ -269,7 +276,7 @@ public static partial class Prototype
             return root is null ? null : new PrototypeScreen { Id = id, Title = title, Root = root };
         }
 
-        private PrototypeNode? ReadNode(JsonElement el, string path)
+        private PrototypeNode? ReadNode(JsonElement el, string path, PrototypeKind? parent)
         {
             if (el.ValueKind != JsonValueKind.Object)
             {
@@ -291,9 +298,19 @@ public static partial class Prototype
             }
             else Add(path + ".kind", "missing: the node kind");
 
+            // Child-kind rules: a tree holds treeRows, a table tableRows, and those rows live nowhere else.
+            if (kind is not null)
+            {
+                if (parent?.ChildKind is { } wanted && kindName != wanted)
+                    Add(path + ".kind", $"a '{parent.Name}' takes only '{wanted}' children, not '{kindName}'");
+                else if (kind.ParentKind is { } owner && parent?.Name != owner)
+                    Add(path + ".kind", $"kind '{kindName}' is only valid directly inside a '{owner}'");
+            }
+
             var props = ImmutableDictionary.CreateBuilder<string, PrototypeValue>();
             var children = ImmutableArray.CreateBuilder<PrototypeNode>();
-            string? action = null, when = null, bind = null;
+            string? action = null, when = null, bind = null, selectedWhen = null, doubleAction = null, nodeId = null, nodeKey = null;
+            string? keyPath = null;
             int childCount = 0;
 
             foreach (var p in el.EnumerateObject())
@@ -308,7 +325,7 @@ public static partial class Prototype
                         int i = 0;
                         foreach (var c in p.Value.EnumerateArray())
                         {
-                            var node = ReadNode(c, $"{pp}[{i}]");
+                            var node = ReadNode(c, $"{pp}[{i}]", kind);
                             if (node is not null) children.Add(node);
                             i++;
                         }
@@ -319,6 +336,15 @@ public static partial class Prototype
                         break;
                     case "when":
                         when = ReadWhen(p.Value, pp);
+                        break;
+                    case "selectedWhen":
+                        selectedWhen = ReadWhen(p.Value, pp);
+                        break;
+                    case "doubleAction":
+                        doubleAction = ReadAction(p.Value, pp);
+                        break;
+                    case "id":
+                        nodeId = ReadNodeId(p.Value, pp, path);
                         break;
                     case "bind":
                         bind = ReadBind(p.Value, pp, kind, kindName);
@@ -334,10 +360,15 @@ public static partial class Prototype
                         var value = ReadValue(p.Value, pp, prop);
                         if (value is not null)
                         {
-                            if (kindName == "icon" && p.Name == "icon" && !Enum.TryParse<IconKind>(value.Text, out _))
+                            if ((kindName is "icon" or "button" && p.Name == "icon"
+                                    || kindName == "treeRow" && p.Name is "mark" or "trailingIcon")
+                                && !Enum.TryParse<IconKind>(value.Text, out _))
                                 Add(pp, $"unknown icon '{value.Text}' (an IconKind name)");
+                            if (kindName == "image" && p.Name == "source" && PrototypeAssets.SourceProblem(value.Text) is { } badSource)
+                                Add(pp, badSource);
+                            if (kindName == "treeRow" && p.Name == "trailingAction") ReadAction(p.Value, pp);
                             props[p.Name] = value;
-                            if (p.Name == "key") CheckKey(value.Text, pp);
+                            if (p.Name == "key") { CheckKey(value.Text, pp); nodeKey = value.Text; keyPath = pp; }
                         }
                         break;
                 }
@@ -357,10 +388,24 @@ public static partial class Prototype
                         : $"kind '{kindName}' takes at least {kind.MinChildren} children, found {childCount}");
 
                 if (kindName == "dock") CheckDock(children, path);
+                if (kindName == "treeRow" && props.ContainsKey("trailingAction") && !props.ContainsKey("trailingIcon"))
+                    Add(path + ".trailingAction", "needs 'trailingIcon': the icon the action is pressed on");
+                if (kindName == "table" && props.TryGetValue("columns", out var cols) && props.TryGetValue("columnWidths", out var widths)
+                    && cols.List.Length != widths.List.Length)
+                    Add(path + ".columnWidths", $"needs one size per column: {cols.List.Length} columns, {widths.List.Length} sizes");
+            }
+
+            if (nodeKey is { Length: > 0 })
+            {
+                _keyOwners.TryAdd(nodeKey, path);
+                if (_idOwners.TryGetValue(nodeKey, out var idOwner) && idOwner != path)
+                    // Reported at the id's path, as when the key comes first, so one clash has one address.
+                    Add(_idPaths[nodeKey], $"id '{nodeKey}' is also the key of another node on this screen");
             }
 
             return new PrototypeNode
             {
+                Id = nodeId,
                 Kind = kindName,
                 Path = path,
                 Properties = props.ToImmutable(),
@@ -368,6 +413,8 @@ public static partial class Prototype
                 Action = action,
                 When = when,
                 Bind = bind,
+                SelectedWhen = selectedWhen,
+                DoubleAction = doubleAction,
             };
         }
 
@@ -395,9 +442,21 @@ public static partial class Prototype
             else if (!_keys.Add(key)) Add(path, $"duplicate key '{key}' on this screen");
         }
 
+        private string? ReadNodeId(JsonElement v, string pp, string nodePath)
+        {
+            if (v.ValueKind != JsonValueKind.String) { Add(pp, "expected a string"); return null; }
+            var id = v.GetString()!;
+            if (!PrototypeVocabulary.IsNodeId(id)) { Add(pp, $"invalid id '{id}': an id is letters, digits, '-' and '_'"); return null; }
+            if (_idOwners.TryAdd(id, nodePath)) _idPaths[id] = pp;
+            if (_idOwners[id] != nodePath) Add(pp, $"duplicate id '{id}' on this screen");
+            else if (_keyOwners.TryGetValue(id, out var keyOwner) && keyOwner != nodePath)
+                Add(pp, $"id '{id}' is also the key of another node on this screen");
+            return id;
+        }
+
         private string? ReadAction(JsonElement v, string path)
         {
-            if (v.ValueKind != JsonValueKind.String) { Add(path, "expected a string: goto:<screen>, set:<name>=<value> or toggle:<name>"); return null; }
+            if (v.ValueKind != JsonValueKind.String) { Add(path, "expected a string: goto:<screen>, set:<name>=<value>, toggle:<name> or call:<name>"); return null; }
             var a = v.GetString()!;
             if (a.StartsWith("goto:", StringComparison.Ordinal))
             {
@@ -417,7 +476,11 @@ public static partial class Prototype
                 if (!IsName(a[7..])) Add(path, "toggle needs a state name: toggle:<name>");
                 else if (a[7..] == PrototypeTargets.StateName) Add(path, "'target' is read-only state (the player sets it from the design width); it cannot be toggled");
             }
-            else Add(path, $"unknown action '{a}': use goto:<screen>, set:<name>=<value> or toggle:<name>");
+            else if (a.StartsWith("call:", StringComparison.Ordinal))
+            {
+                if (!PrototypeVocabulary.IsNodeId(a[5..])) Add(path, "call needs a name of letters, digits, '-' and '_': call:<name>");
+            }
+            else Add(path, $"unknown action '{a}': use goto:<screen>, set:<name>=<value>, toggle:<name> or call:<name>");
             return a;
         }
 
@@ -438,7 +501,7 @@ public static partial class Prototype
             var b = v.GetString()!;
             if (!IsName(b)) Add(path, "a state name is letters, digits and underscores, not starting with a digit");
             else if (b == PrototypeTargets.StateName) Add(path, "'target' is read-only state; a node cannot bind it");
-            if (kind is { SupportsBind: false }) Add(path, $"kind '{kindName}' has no bind (only textInput, checkbox, slider, buttonGroup and dropdown do)");
+            if (kind is { SupportsBind: false }) Add(path, $"kind '{kindName}' has no bind (only textInput, checkbox, switch, slider, buttonGroup, segmented, dropdown, tree and tabs do)");
             return b;
         }
 
@@ -462,7 +525,11 @@ public static partial class Prototype
                     if (prop.NonNegative && d < 0) return Wrong(path, "a number that is not negative");
                     return Num(d);
                 case PrototypePropertyType.Integer:
-                    if (v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n)) return Num(n);
+                    if (v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n))
+                    {
+                        if (prop.NonNegative && n < 0) return Wrong(path, "a whole number that is not negative");
+                        return Num(n);
+                    }
                     return Wrong(path, "a whole number");
                 case PrototypePropertyType.Bool:
                     if (v.ValueKind is JsonValueKind.True or JsonValueKind.False)
@@ -486,6 +553,17 @@ public static partial class Prototype
                             List = [.. v.EnumerateArray().Select(e => e.GetString()!)],
                         };
                     return Wrong(path, "an array of strings");
+                case PrototypePropertyType.SizeList:
+                    if (v.ValueKind == JsonValueKind.Array && v.EnumerateArray().All(e =>
+                            e.ValueKind == JsonValueKind.Number && e.TryGetDouble(out var f) && f >= 0
+                            || e.ValueKind == JsonValueKind.String && IsSizeWord(e.GetString()!)))
+                        return new PrototypeValue
+                        {
+                            Kind = PrototypeValueKind.StringList,
+                            List = [.. v.EnumerateArray().Select(e => e.ValueKind == JsonValueKind.Number
+                                ? e.GetDouble().ToString("R", CultureInfo.InvariantCulture) : e.GetString()!)],
+                        };
+                    return Wrong(path, "an array of sizes (a number that is not negative, \"auto\", \"star\" or \"star:<weight>\")");
                 default:
                     return null;
             }

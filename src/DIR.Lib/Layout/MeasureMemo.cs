@@ -21,7 +21,13 @@ internal static class MeasurePurity
         public readonly bool Pure = pure;
     }
 
-    private static readonly ConditionalWeakTable<Node, Box> Cache = new();
+    private static readonly NodeFacts<Box> Cache = new();
+
+    /// <summary>
+    /// Ages the table, as a lookup would. It is read only when the measure memo misses, so a host that keeps its tree and hits
+    /// the memo every time never reads it; every pass ages it from <see cref="MeasureMemo{T}.Enter"/> instead, one lock a pass.
+    /// </summary>
+    public static void TurnIfOld() => Cache.TurnIfOld();
 
     /// <summary>True when nothing under <paramref name="node"/> measures from mutable state. Computed once per node.</summary>
     public static bool IsPure(Node node)
@@ -32,13 +38,18 @@ internal static class MeasurePurity
         }
 
         var pure = Compute(node);
-        return Cache.GetValue(node, _ => new Box(pure)).Pure;
+        return Cache.GetValue(node, new Box(pure)).Pure;
     }
 
     private static bool Compute(Node node)
     {
         // The narrow form can be the one measured, so it must be as pure as the node for the result to be kept.
         if (node.NarrowForm is { } narrowForm && !IsPure(narrowForm))
+        {
+            return false;
+        }
+
+        if (node.CellForm is { } cellForm && !IsPure(cellForm))
         {
             return false;
         }
@@ -98,8 +109,9 @@ internal static class MeasurePurity
 /// per-thread table keyed by node reference, available size and context reference, so no child is measured twice at
 /// the same available size in one pass (the state cannot change during a pass).</item>
 /// <item>Across calls, only when the context names a <see cref="IMeasureContext{T}.MeasureKey"/> and the subtree is
-/// pure (<see cref="MeasurePurity"/>): a small ring of (available, key, result) slots per node in a
-/// <see cref="ConditionalWeakTable{TKey, TValue}"/>, so an entry dies with its node.</item>
+/// pure (<see cref="MeasurePurity"/>): a small ring of (available, key, result) slots per node in a <see cref="NodeFacts{TValue}"/>,
+/// kept while the node goes on being measured (SharpAstro/DIR.Lib#341: a weak table's GC handles, one per node of every frame of a
+/// tree built per frame, were most of such a consumer's CPU).</item>
 /// </list>
 /// Nodes are keyed by REFERENCE, never by record equality, which would walk the whole subtree and equate two
 /// distinct nodes that merely look alike.
@@ -124,7 +136,7 @@ internal static class MeasureMemo<T> where T : INumber<T>
         public int Next;
     }
 
-    private static readonly ConditionalWeakTable<Node, Entry> Kept = new();
+    private static readonly NodeFacts<Entry> Kept = new();
 
     private readonly struct CallKey(Node node, IMeasureContext<T> ctx, Size<T> available) : IEquatable<CallKey>
     {
@@ -148,20 +160,52 @@ internal static class MeasureMemo<T> where T : INumber<T>
     [ThreadStatic]
     private static int _depth;
 
-    /// <summary>Opens (or joins) this thread's pass. Pair with <see cref="Exit"/> in a finally.</summary>
-    public static void Enter() => _depth++;
+    /// <summary>Opens (or joins) this thread's pass. Pair with <see cref="Exit"/> in a finally. The outermost one ages the purity table.</summary>
+    public static void Enter()
+    {
+        if (_depth++ == 0)
+        {
+            MeasurePurity.TurnIfOld();
+        }
+    }
 
     /// <summary>Leaves the pass; the outermost exit drops the per-call table, so nothing outlives the call.</summary>
     public static void Exit()
     {
         if (--_depth == 0)
         {
-            _call?.Clear();
+            if (_call is { } call)
+            {
+                // Clear keeps the grown capacity for the thread's life; drop a table one huge pass fattened.
+                if (call.Count > CallTrimThreshold)
+                {
+                    _call = null;
+                }
+                else
+                {
+                    call.Clear();
+                }
+            }
         }
     }
 
+    /// <summary>
+    /// Entries in the per-call table past which the outermost <see cref="Exit"/> drops it instead of clearing it. A dictionary never
+    /// shrinks on Clear, so without this one pass over a very large list would hold that capacity for the thread's life; a
+    /// normal frame stays well under it and keeps its table.
+    /// </summary>
+    internal const int CallTrimThreshold = 4096;
+
+    /// <summary>A test seam: whether this thread holds a per-call table (the outermost exit drops a fattened one). Not public API.</summary>
+    internal static bool HasCallTable => _call is not null;
+
+    /// <summary>A test seam: how many times this thread has asked the memo for a measure. Not public API.</summary>
+    [ThreadStatic]
+    internal static int Lookups;
+
     public static bool TryGet(Node node, Size<T> available, IMeasureContext<T> ctx, out Size<T> size, out object? key)
     {
+        Lookups++;
         key = ctx.MeasureKey;
         if (_call is { } call && call.TryGetValue(new CallKey(node, ctx, available), out size))
         {
@@ -176,7 +220,7 @@ internal static class MeasureMemo<T> where T : INumber<T>
                 {
                     ref var slot = ref entry.Slots[i];
                     if (slot.Available.Width == available.Width && slot.Available.Height == available.Height
-                        && key.Equals(slot.Key))
+                        && (ReferenceEquals(key, slot.Key) || key.Equals(slot.Key)))
                     {
                         size = slot.Result;
                         return true;
@@ -200,8 +244,7 @@ internal static class MeasureMemo<T> where T : INumber<T>
 
         if (!Kept.TryGetValue(node, out var entry))
         {
-            var created = new Entry(MeasurePurity.IsPure(node));
-            entry = Kept.GetValue(node, _ => created);
+            entry = Kept.GetValue(node, new Entry(MeasurePurity.IsPure(node)));
         }
 
         if (!entry.Pure)
@@ -217,7 +260,7 @@ internal static class MeasureMemo<T> where T : INumber<T>
             {
                 ref var slot = ref entry.Slots[i];
                 if (slot.Available.Width == available.Width && slot.Available.Height == available.Height
-                    && key.Equals(slot.Key))
+                    && (ReferenceEquals(key, slot.Key) || key.Equals(slot.Key)))
                 {
                     at = i;
                     break;
