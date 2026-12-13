@@ -1,3 +1,6 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
 using DIR.Lib.Notifications;
 using Shouldly;
 
@@ -137,6 +140,178 @@ public sealed class NotificationsColorsTests
             RGBAColor32.ContrastRatio(c.InkOn(s), c.Of(s)).ShouldBeGreaterThanOrEqualTo(4.5f);
         var ink = C(9, 9, 9);
         (c with { OnSeverity = ink }).InkOn(NotificationSeverity.Info).ShouldBe(ink);
+    }
+
+    private static readonly NotificationSeverity[] AllSeverities =
+        [NotificationSeverity.Info, NotificationSeverity.Warn, NotificationSeverity.Error, NotificationSeverity.Success];
+
+    public static TheoryData<string> PaletteNames => new() { "night", "dark", "light", "onehue" };
+
+    private static NotificationsColors ColorsOf(string name) => name switch
+    {
+        "night" => NotificationsRenderTests.NightColors(),
+        "dark" => NotificationsColors.From(NotificationsRenderTests.Dark),
+        "light" => NotificationsColors.From(NotificationsRenderTests.Light),
+        _ => NotificationsColors.From(NotificationsRenderTests.OneHue),
+    };
+
+    [Theory]
+    [MemberData(nameof(PaletteNames))]
+    public void TitleMessageSourceAndPlainButtonReach4Point5AndTheCloseCross3AgainstTheFillDrawn(string palette)
+    {
+        var c = ColorsOf(palette);
+        foreach (var s in AllSeverities)
+        {
+            var fill = c.TintedFill(s);
+            RGBAColor32.ContrastRatio(c.TextOn(fill), fill).ShouldBeGreaterThanOrEqualTo(4.5f, $"{palette} title {s}");
+            RGBAColor32.ContrastRatio(c.BodyOn(fill), fill).ShouldBeGreaterThanOrEqualTo(4.5f, $"{palette} body {s}");
+            RGBAColor32.ContrastRatio(c.DimOn(fill), fill).ShouldBeGreaterThanOrEqualTo(4.5f, $"{palette} source {s}");
+            RGBAColor32.ContrastRatio(c.CrossOn(fill), fill).ShouldBeGreaterThanOrEqualTo(3f, $"{palette} close {s}");
+            RGBAColor32.ContrastRatio(c.TextOn(c.Card), c.Card).ShouldBeGreaterThanOrEqualTo(4.5f, $"{palette} row ink");
+        }
+    }
+
+    [Fact]
+    public void TheNightPalettesPlainBlackMissesSoTheInkMovesAndStaysRed()
+    {
+        var c = NotificationsRenderTests.NightColors();
+        RGBAColor32.ContrastRatio(c.Text, c.Raised).ShouldBeLessThan(4.5f);
+        var fill = c.TintedFill(NotificationSeverity.Error);
+        var ink = c.TextOn(fill);
+        ink.ShouldNotBe(c.Text);
+        ink.Red.ShouldBeGreaterThan(ink.Green);
+    }
+
+    [Fact]
+    public void ATintBacksOffOnlyWhereTheInkThenKeepsAA()
+    {
+        var c = NotificationsColors.From(NotificationsRenderTests.Dark) with { TintAmount = 0.9f };
+        var fill = c.TintedFill(NotificationSeverity.Warn);
+        RGBAColor32.ContrastRatio(c.Text, fill).ShouldBeGreaterThanOrEqualTo(4.5f);
+        fill.ShouldNotBe(RGBAColor32.Mix(c.Raised, c.Warn, 0.9f));
+        var plain = NotificationsColors.From(NotificationsRenderTests.Dark);
+        plain.TintedFill(NotificationSeverity.Warn).ShouldBe(RGBAColor32.Mix(plain.Raised, plain.Warn, 0.15f));
+    }
+
+    [Fact]
+    public void AHostsToastInkIsWhatIsDrawn()
+    {
+        var ink = C(1, 2, 3);
+        var c = NotificationsRenderTests.NightColors() with { ToastInk = ink };
+        var fill = c.TintedFill(NotificationSeverity.Info);
+        c.TextOn(fill).ShouldBe(ink);
+        c.BodyOn(fill).ShouldBe(ink);
+        c.CrossOn(fill).ShouldBe(ink);
+    }
+
+    // ---- the ink drawn, read from the arranged toasts (R1.5) ----
+
+    private sealed class FloatCtx : DIR.Lib.Layout.IMeasureContext<float>
+    {
+        public DIR.Lib.Layout.Size<float> MeasureText(ReadOnlySpan<char> text, float fontSize) => new(text.Length * fontSize * 0.55f, fontSize * 1.2f);
+        public float ToSurface(float designUnits) => designUnits;
+    }
+
+    private static readonly DateTimeOffset At0 = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+
+    /// <summary>A staying toast (action, plain Dismiss, message, source) and a fading one (Close cross), both of the given severity (Error by default).</summary>
+    private static NotificationFeed TwoToasts(NotificationSeverity severity = NotificationSeverity.Error)
+    {
+        var feed = new NotificationFeed { MaxToasts = 5 };
+        feed.Post(new Notification { Title = "Camera lost", Text = "Reconnect to resume.", Source = "camera", Severity = severity,
+            Kind = NotificationKind.Staying, ActionLabel = "Reconnect", Action = () => { } }, At0);
+        feed.Post(new Notification { Title = "Focus failed", Text = "Star too faint.", Source = "focuser", Severity = severity,
+            Kind = NotificationKind.Fading }, At0);
+        feed.Advance(At0);
+        return feed;
+    }
+
+    /// <summary>Each text and icon leaf drawn inside a toast card, with the fill actually under it: the nearest node painted
+    /// before it that has a Background and holds its rect (the card, or a filled button on it).</summary>
+    private static List<(DIR.Lib.Layout.Content Content, RGBAColor32 Under)> InkOnToasts(NotificationsColors c, NotificationSeverity severity = NotificationSeverity.Error)
+    {
+        var tree = NotificationsLayout.Build(DIR.Lib.Layout.Builder.Spacer().Stretch(), TwoToasts(severity), new NotificationsState(), c,
+            new NotificationsStyle { MaxToasts = 5 });
+        var all = DIR.Lib.Layout.Engine.Arrange(tree, new Rect<float>(0, 0, 1000, 700), new FloatCtx()).ToList();
+        static bool Holds(Rect<float> o, Rect<float> i)
+            => i.X >= o.X - 0.01f && i.Y >= o.Y - 0.01f && i.X + i.Width <= o.X + o.Width + 0.01f && i.Y + i.Height <= o.Y + o.Height + 0.01f;
+        var fills = AllSeverities.Select(c.TintedFill).ToHashSet();
+        var cards = all.Where(a => a.Node.IsSurface && a.Node.Background is { } b && fills.Contains(b)).ToList();
+        cards.Count.ShouldBe(2, "one card per toast");
+
+        var found = new List<(DIR.Lib.Layout.Content, RGBAColor32)>();
+        for (var i = 0; i < all.Count; i++)
+        {
+            if (all[i].Node is not DIR.Lib.Layout.Node.Leaf { Content: DIR.Lib.Layout.Content.Text or DIR.Lib.Layout.Content.Icon } leaf
+                || !cards.Any(k => Holds(k.Bounds, all[i].Bounds)))
+            {
+                continue;
+            }
+
+            var under = Enumerable.Range(0, i).Reverse().Select(j => all[j])
+                .First(a => a.Node.Background is not null && Holds(a.Bounds, all[i].Bounds)).Node.Background!.Value;
+            found.Add((leaf.Content, under));
+        }
+
+        return found;
+    }
+
+    private static string TextOf(DIR.Lib.Layout.Content content) => content is DIR.Lib.Layout.Content.Text t ? t.Value : "";
+
+    public static TheoryData<string, NotificationSeverity> PaletteBySeverity()
+    {
+        var data = new TheoryData<string, NotificationSeverity>();
+        foreach (var p in new[] { "night", "dark", "light", "onehue" })
+            foreach (var s in AllSeverities)
+                data.Add(p, s);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(PaletteBySeverity))]
+    public void TheInkDrawnOnEachToastReachesAAAgainstTheCardsFill(string palette, NotificationSeverity severity)
+    {
+        var c = ColorsOf(palette);
+        var found = InkOnToasts(c, severity);
+        var texts = found.Select(f => TextOf(f.Content)).ToList();
+        foreach (var expected in new[] { "Camera lost", "camera", "Reconnect", "Dismiss", "Focus failed", "focuser" })
+            texts.ShouldContain(expected, $"{palette}: {expected} is drawn on a card");
+        texts.ShouldContain(t => t.Contains("resume", StringComparison.Ordinal), $"{palette}: the message is drawn");
+        found.Select(f => f.Content).OfType<DIR.Lib.Layout.Content.Icon>().Any(i => i.Kind == DIR.Lib.Layout.IconKind.Close)
+            .ShouldBeTrue($"{palette}: the Close cross is drawn");
+
+        foreach (var (content, under) in found)
+        {
+            switch (content)
+            {
+                case DIR.Lib.Layout.Content.Text t:
+                    RGBAColor32.ContrastRatio(t.Color, under).ShouldBeGreaterThanOrEqualTo(4.5f, $"{palette} \"{t.Value}\" on {under}");
+                    break;
+                case DIR.Lib.Layout.Content.Icon ic:
+                    RGBAColor32.ContrastRatio(ic.Color, under).ShouldBeGreaterThanOrEqualTo(3f, $"{palette} {ic.Kind} on {under}");
+                    break;
+            }
+        }
+    }
+
+    [Fact]
+    public void AHostsToastInkIsTheColourOnTheTitleMessagePlainButtonAndCrossDrawn()
+    {
+        var ink = C(1, 2, 3);
+        var found = InkOnToasts(NotificationsRenderTests.NightColors() with { ToastInk = ink });
+        RGBAColor32 TextInk(Func<string, bool> match) => found.Select(f => f.Content).OfType<DIR.Lib.Layout.Content.Text>().First(t => match(t.Value)).Color;
+
+        TextInk(v => v == "Camera lost").ShouldBe(ink, "staying title");
+        TextInk(v => v == "Focus failed").ShouldBe(ink, "fading title");
+        TextInk(v => v.Contains("resume", StringComparison.Ordinal)).ShouldBe(ink, "message");
+        TextInk(v => v == "Dismiss").ShouldBe(ink, "plain button");
+        // Night's Dim misses AA on every fill, so DimOn falls back to TextOn (the host ink); a palette whose Dim
+        // reaches 4.5:1 shows the rule: the source keeps its own dim ink (R1.6).
+        var dark = InkOnToasts(NotificationsColors.From(NotificationsRenderTests.Dark) with { ToastInk = ink });
+        dark.Select(f => f.Content).OfType<DIR.Lib.Layout.Content.Text>().First(t => t.Value == "camera").Color
+            .ShouldNotBe(ink, "the source keeps its dim ink (R1.6)");
+        found.Select(f => f.Content).OfType<DIR.Lib.Layout.Content.Icon>().Single(i => i.Kind == DIR.Lib.Layout.IconKind.Close).Color
+            .ShouldBe(ink, "Close cross");
     }
 
     [Fact]

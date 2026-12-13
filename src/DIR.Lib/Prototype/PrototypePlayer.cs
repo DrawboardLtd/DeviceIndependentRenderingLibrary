@@ -20,25 +20,66 @@ public sealed class PrototypePlayer<TSurface> : PixelWidgetBase<TSurface>
     private readonly PrototypeTreeBuilder _builder;
     private PrototypeScreen _screen;
     private PrototypeTarget? _target;
+    private bool _entryPending = true;
 
     /// <summary>Creates a player on the document's entry screen.</summary>
     public PrototypePlayer(Renderer<TSurface> renderer, PrototypeDocument document, UiTheme theme, string fontPath)
+        : this(renderer, document, theme, new PrototypeFaces { Regular = fontPath })
+    {
+    }
+
+    /// <summary>
+    /// Creates a player on the document's entry screen that draws with <paramref name="faces"/>: a bold run and a
+    /// monospace run take their own faces, so a heading, a label and a command line differ from body text.
+    /// With only a font path (the other constructor) every run draws in that one face.
+    /// </summary>
+    public PrototypePlayer(Renderer<TSurface> renderer, PrototypeDocument document, UiTheme theme, PrototypeFaces faces)
+        : this(renderer, document, theme, faces, new PrototypeState())
+    {
+    }
+
+    /// <summary>
+    /// Creates a player that plays over <paramref name="state"/>, which the caller owns: a generated class keeps its
+    /// state and several players can share it, each reading and writing the same values.
+    /// </summary>
+    public PrototypePlayer(Renderer<TSurface> renderer, PrototypeDocument document, UiTheme theme, PrototypeFaces faces, PrototypeState state)
         : base(renderer)
     {
         Document = document;
         Theme = theme;
-        FontPath = fontPath;
-        State = new PrototypeState();
-        _builder = new PrototypeTreeBuilder(theme, State, OnAction) { DesignSize = (document.Width, document.Height) };
+        Faces = faces;
+        FontPath = faces.Regular;
+        faces.ApplyTo(Ui);
+        State = state;
+        _builder = new PrototypeTreeBuilder(theme, State, OnAction)
+        {
+            DesignSize = (document.Width, document.Height),
+            MeasureLabel = (text, fontSize) => Renderer.MeasureText(text.AsSpan(), FontPath, fontSize).Width,
+        };
+        _builder.Called += c => Called?.Invoke(c);
         _screen = Find(document.Entry) ?? document.Screens[0];
     }
+
+    /// <summary>
+    /// The folder the <c>image</c> nodes read their pictures from (<see cref="PrototypeAssets"/>); null draws every
+    /// image as a placeholder. Set it before the first <see cref="Render"/>: the pictures it reads are kept by path.
+    /// </summary>
+    public PrototypeAssets? Assets
+    {
+        get => _builder.Assets;
+        set => _builder.Assets = value;
+    }
+
+    /// <summary>The faces the prototype draws with.</summary>
+    public PrototypeFaces Faces { get; }
 
     /// <summary>The document being played.</summary>
     public PrototypeDocument Document { get; }
 
     /// <summary>
     /// The target to draw at; null draws at the document's own width and height. Setting it makes the design size
-    /// the target's width and height, so the read-only <c>target</c> state follows it.
+    /// the target's width and height, so the read-only <c>target</c> state follows it. A target with no size
+    /// (<see cref="PrototypeTarget.HasSize"/> false) draws at the document's own width and height.
     /// </summary>
     public PrototypeTarget? Target
     {
@@ -52,7 +93,7 @@ public sealed class PrototypePlayer<TSurface> : PixelWidgetBase<TSurface>
 
     /// <summary>The design size in use: the <see cref="Target"/>'s, else the document's.</summary>
     public (float Width, float Height) DesignSize
-        => _target is { } t ? (t.Width, t.Height) : (Document.Width, Document.Height);
+        => _target is { HasSize: true } t ? (t.Width, t.Height) : (Document.Width, Document.Height);
 
     /// <summary>The theme the screens are built with.</summary>
     public UiTheme Theme { get; }
@@ -62,6 +103,12 @@ public sealed class PrototypePlayer<TSurface> : PixelWidgetBase<TSurface>
 
     /// <summary>The screen on show.</summary>
     public PrototypeScreen CurrentScreen => _screen;
+
+    /// <summary>
+    /// Raised by a <c>call:</c> action with its name, the node's id and the screen's id. The player stays a pure function
+    /// of its document and state: a call only reports, it writes no state and moves to no screen.
+    /// </summary>
+    public event Action<PrototypeCall>? Called;
 
     /// <summary>Raised after <see cref="Goto"/> moves to another screen.</summary>
     public event Action<PrototypeScreen>? ScreenChanged;
@@ -76,6 +123,7 @@ public sealed class PrototypePlayer<TSurface> : PixelWidgetBase<TSurface>
         if (!ReferenceEquals(next, _screen))
         {
             _screen = next;
+            _entryPending = true;
             ScreenChanged?.Invoke(next);
         }
         return true;
@@ -106,7 +154,46 @@ public sealed class PrototypePlayer<TSurface> : PixelWidgetBase<TSurface>
     {
         BeginFrame();
         var (rect, scale) = Fit(bounds);
-        RenderLayout(BuildTree(), rect, FontPath, scale);
+        // The fitted rect rounded outward to whole pixels: a screen laid out wider than its target paints
+        // nothing outside it and answers no press there. Hit areas follow through HitClip.
+        var x0 = MathF.Floor(rect.X);
+        var y0 = MathF.Floor(rect.Y);
+        var x1 = MathF.Ceiling(rect.X + rect.Width);
+        var y1 = MathF.Ceiling(rect.Y + rect.Height);
+        var clip = new RectF32(x0, y0, x1 - x0, y1 - y0);
+        PushClip(clip.X, clip.Y, clip.Width, clip.Height);
+        var outer = HitClip;
+        HitClip = outer is { } o ? IntersectClip(o, clip) : clip;
+        try
+        {
+            // The animated images read the host's clock, set once per frame; the entry time is the first frame
+            // painted after the screen was entered, so a screen always starts its animation at frame 0.
+            if (_entryPending)
+            {
+                _builder.EntryMilliseconds = Ui.MotionMilliseconds;
+                _entryPending = false;
+            }
+            _builder.MotionMilliseconds = Ui.MotionMilliseconds;
+            _builder.AnimationPending = false;
+            var tree = BuildTree();
+            // Only while a frame is still to come: an idle or finished animation asks the host for no more frames.
+            if (_builder.AnimationPending) Ui.NoteMoving();
+            RenderLayout(tree, rect, FontPath, scale);
+        }
+        finally
+        {
+            HitClip = outer;
+            PopClip();
+        }
+    }
+
+    private static RectF32 IntersectClip(RectF32 a, RectF32 b)
+    {
+        var l = Math.Max(a.X, b.X);
+        var t = Math.Max(a.Y, b.Y);
+        var r = Math.Min(a.X + a.Width, b.X + b.Width);
+        var bt = Math.Min(a.Y + a.Height, b.Y + b.Height);
+        return new RectF32(l, t, Math.Max(0f, r - l), Math.Max(0f, bt - t));
     }
 
     private void OnAction(PrototypeAction action)

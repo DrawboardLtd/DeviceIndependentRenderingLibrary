@@ -49,6 +49,15 @@ public sealed class WindowUiSettings
     /// <summary>The primary text face. Empty means "no font configured", and the text helpers then draw nothing rather than throwing.</summary>
     public string FontPath { get; set; } = string.Empty;
 
+    /// <summary>The bold Ui face, for <see cref="Layout.TextWeight.Bold"/> runs. Null draws them in <see cref="FontPath"/>, as before.</summary>
+    public string? BoldFontPath { get; set; }
+
+    /// <summary>The monospace face, for <see cref="Layout.TextFace.Mono"/> runs. Null draws them in <see cref="FontPath"/>, as before.</summary>
+    public string? MonoFontPath { get; set; }
+
+    /// <summary>The bold monospace face; null draws bold mono runs in <see cref="MonoFontPath"/>.</summary>
+    public string? MonoBoldFontPath { get; set; }
+
     /// <summary>The emoji face, for callers with a dedicated emoji path rather than coverage-driven fallback.</summary>
     public string? EmojiFontPath { get; set; }
 
@@ -172,6 +181,15 @@ public sealed class WindowUiSettings
     /// popover opens, moves or closes; <see cref="InputRouter.AfterPaint"/> asks for another frame then.
     /// </summary>
     public bool PointerClaimSettled => PointerOwner == _carriedPointerOwner && SurfacesSettled;
+
+    /// <summary>
+    /// The id of the declared list that holds the keyboard (<see cref="DeclaredList.Active"/>'s first two rules: the list
+    /// holding the focused field, else the one the pointer last pressed), or null. Published by <see cref="InputRouter"/>
+    /// after a press and after each paint, and read by the painter for a container that declares a list AND a
+    /// <see cref="Layout.Node.FocusRing"/>, which rings while its list holds the keyboard. The "only list on the frame"
+    /// rule is not applied: a lone control nobody touched is not ringed.
+    /// </summary>
+    public string? KeyboardListId { get; set; }
 
     // ---- surfaces (Layout.Node.IsSurface) -------------------------------------------------------------------------
     //
@@ -315,7 +333,9 @@ public sealed class WindowUiSettings
     /// Records that a modal's Top began painting in <paramref name="widget"/>. <paramref name="regionStart"/> and
     /// <paramref name="nodeStart"/> are how many regions and painted nodes the widget held BEFORE Top painted, so
     /// those at or after them are Top's. <paramref name="card"/> is where Top draws (a press outside it is an
-    /// outside press) and <paramref name="dismiss"/> what closes it.
+    /// outside press) and <paramref name="dismiss"/> what closes it. A surface matches the node it paints against the
+    /// modal's Top through <see cref="Layout.Node.IsArrangedFormOf"/>, so a Top that took its
+    /// <see cref="Layout.Node.NarrowForm"/> is still modal.
     /// </summary>
     public ModalClaim NoteModalPainted(object widget, int regionStart, int nodeStart, RectF32 card, Action? dismiss)
         => PaintedModal = new ModalClaim(widget, regionStart, nodeStart, card, dismiss);
@@ -365,6 +385,9 @@ public sealed class WindowUiSettings
         _frameStartOrders[widget] = 0;
         _paintedPopovers.Clear();
         PaintedModal = null;
+        IsMoving = false;
+        _knobCycle++;
+        ForgetUnpaintedKnobs();
     }
 
     /// <summary>
@@ -430,6 +453,163 @@ public sealed class WindowUiSettings
     public long CaretPhase { get; set; }
 
     /// <summary>
+    /// The motion time of the frame being painted, in milliseconds on any monotonic clock
+    /// (<see cref="MotionClock.MillisecondsAt(TimeProvider)"/>). The host sets it once per frame, as it sets
+    /// <see cref="CaretPhase"/>; a spinner's turn and a switch knob's slide are read from it, so a frame nobody
+    /// drew advances nothing and a test sets it to a fixed value.
+    /// </summary>
+    public long MotionMilliseconds { get; set; }
+
+    /// <summary>
+    /// Whether the person asked for less motion. A spinner turns slowly and a switch knob lands at once.
+    /// </summary>
+    public bool ReducedMotion { get; set; }
+
+    /// <summary>
+    /// Whether something painted in this cycle moves with <see cref="MotionMilliseconds"/> (a spinner, a sliding
+    /// knob). A host asks for another frame while it is up and stops asking when it falls, so an idle window
+    /// costs no frames. Cleared when a new paint cycle begins (<see cref="NoteFrameBegin"/>).
+    /// </summary>
+    public bool IsMoving { get; private set; }
+
+    /// <summary>Raised by the painter when it paints something that moves.</summary>
+    public void NoteMoving() => IsMoving = true;
+
+    // The side each switch was last painted at, by its hit, and when that side began. A switch absent from a whole
+    // paint cycle is forgotten at the next boundary, so a later cycle's first paint of it is a first paint.
+    // Keyed by the hit and its ordinal among the same hits painted this cycle: a host that leaves the default hit on every
+    // switch (ButtonHit("switch")) still gets one memory per switch, in the tree's order.
+    private readonly Dictionary<(HitResult Hit, int Ordinal), KnobTrack> _knobs = new();
+    private readonly HashSet<(HitResult Hit, int Ordinal)> _knobsSeen = new();
+    private readonly Dictionary<HitResult, int> _knobOrdinals = new();
+
+    /// <summary>
+    /// The knob's slide progress for a switch painted on side <paramref name="on"/>, from 0 (at the other side) to
+    /// 1 (arrived). A first paint, a <paramref name="locked"/> switch and reduced motion are at 1; a side that
+    /// changed since the last paint starts a slide of <see cref="MotionClock.KnobSlideMilliseconds"/> and raises
+    /// <see cref="IsMoving"/> while it runs.
+    /// </summary>
+    public float NoteKnob(HitResult hit, bool on, bool locked)
+    {
+        _knobOrdinals.TryGetValue(hit, out var ordinal);
+        _knobOrdinals[hit] = ordinal + 1;
+        var key = (hit, ordinal);
+        _knobsSeen.Add(key);
+        if (!_knobs.TryGetValue(key, out var track))
+        {
+            _knobs[key] = new KnobTrack(on, long.MinValue, _knobCycle);
+            return 1f;
+        }
+        if (track.On != on)
+        {
+            track = new KnobTrack(on, locked || ReducedMotion ? long.MinValue : MotionMilliseconds, _knobCycle);
+            _knobs[key] = track;
+        }
+        if (locked || ReducedMotion || track.Since == long.MinValue) return 1f;
+        if (track.Cycle != _knobCycle && MotionMilliseconds == track.Since)
+        {
+            // A later paint cycle and the clock has not moved: the host does not run it, so a slide would never
+            // finish and the knob would sit on its old side. Land it.
+            _knobs[key] = track with { Since = long.MinValue };
+            return 1f;
+        }
+        var progress = (MotionMilliseconds - track.Since) / (float)MotionClock.KnobSlideMilliseconds;
+        if (progress >= 1f) return 1f;
+        NoteMoving();
+        return Math.Max(0f, progress);
+    }
+
+    private long _knobCycle;
+
+    // When each painted instance of a hit with a Node.PressConfirm was pressed, on the motion clock, and the cycle that
+    // first painted its confirmation. Keyed by the hit and its ordinal among the same hits painted this cycle (as the
+    // knobs are), so two nodes sharing a hit are two memories. A press is pending (Since = long.MinValue) until the next
+    // paint stamps it with that paint's clock: the host sets the clock only per committed frame, so the clock at the click
+    // can be long stale. Entries not painted in a whole cycle are dropped at the next boundary.
+    private readonly Dictionary<(HitResult Hit, int Ordinal), PressTrack> _presses = new();
+    private readonly HashSet<(HitResult Hit, int Ordinal)> _pressesSeen = new();
+    private readonly Dictionary<HitResult, int> _pressOrdinals = new();
+
+    private record struct PressTrack(long Since, long FirstCycle);
+
+    /// <summary>
+    /// The ordinal of the next node painted with <paramref name="hit"/> and a <see cref="Layout.Node.PressConfirm"/> in this
+    /// cycle, in the tree's order. The painter takes one per such node and passes it to <see cref="NotePressConfirm"/> and
+    /// <see cref="NotePressed"/>.
+    /// </summary>
+    public int NextPressOrdinal(HitResult hit)
+    {
+        _pressOrdinals.TryGetValue(hit, out var ordinal);
+        _pressOrdinals[hit] = ordinal + 1;
+        return ordinal;
+    }
+
+    /// <summary>
+    /// Records that the node painted with <paramref name="hit"/> and <paramref name="ordinal"/> was pressed. The press is
+    /// timed from the next paint's clock, not this one's (<see cref="NotePressConfirm"/> stamps it).
+    /// </summary>
+    public void NotePressed(HitResult hit, int ordinal = 0) => _presses[(hit, ordinal)] = new PressTrack(long.MinValue, -1);
+
+    /// <summary>
+    /// Whether the press confirmation of <paramref name="hit"/> at <paramref name="ordinal"/> is showing: pressed less than
+    /// <paramref name="milliseconds"/> before the paint that first showed it, on the motion clock. Raises
+    /// <see cref="IsMoving"/> while it shows, so the host draws the frame that ends it. A later paint cycle whose clock has
+    /// not moved since that first paint ends it at once, as a knob lands: the host does not run that clock, so the
+    /// confirmation would never end.
+    /// </summary>
+    public bool NotePressConfirm(HitResult hit, int milliseconds, int ordinal = 0)
+    {
+        var key = (hit, ordinal);
+        _pressesSeen.Add(key);
+        if (!_presses.TryGetValue(key, out var track)) return false;
+        if (track.Since == long.MinValue)
+        {
+            track = new PressTrack(MotionMilliseconds, _knobCycle);
+            _presses[key] = track;
+        }
+        if (MotionMilliseconds - track.Since >= milliseconds)
+        {
+            _presses.Remove(key);
+            return false;
+        }
+        if (track.FirstCycle != _knobCycle && MotionMilliseconds == track.Since)
+        {
+            _presses.Remove(key);
+            return false;
+        }
+        NoteMoving();
+        return true;
+    }
+
+    private readonly record struct KnobTrack(bool On, long Since, long Cycle);
+
+    private void ForgetUnpaintedKnobs()
+    {
+        if (_knobs.Count > 0)
+        {
+            List<(HitResult Hit, int Ordinal)>? gone = null;
+            foreach (var key in _knobs.Keys)
+            {
+                if (!_knobsSeen.Contains(key)) (gone ??= []).Add(key);
+            }
+            if (gone is not null) foreach (var key in gone) _knobs.Remove(key);
+        }
+        _knobsSeen.Clear();
+        _knobOrdinals.Clear();
+        if (_presses.Count > 0)
+        {
+            List<(HitResult Hit, int Ordinal)>? over = null;
+            foreach (var key in _presses.Keys)
+            {
+                if (!_pressesSeen.Contains(key)) (over ??= []).Add(key);
+            }
+            if (over is not null) foreach (var key in over) _presses.Remove(key);
+        }
+        _pressesSeen.Clear();
+        _pressOrdinals.Clear();
+    }
+
+    /// <summary>
     /// Which frame the window is on. A host bumps it once per frame, before anything draws; every widget
     /// sharing these settings then agrees on what "this frame" means.
     /// </summary>
@@ -466,6 +646,13 @@ public sealed class ModalClaim(object widget, int regionStart, int nodeStart, Re
 
     /// <summary>Painted nodes the widget held before Top painted.</summary>
     public int NodeStart { get; } = nodeStart;
+
+    /// <summary>Regions the widget held when Top's subtree ended; what it registered after belongs to nodes painted
+    /// after the modal, which the modal does not cover. int.MaxValue while Top runs to the end of the widget.</summary>
+    public int RegionEnd { get; set; } = int.MaxValue;
+
+    /// <summary>Painted nodes the widget held when Top's subtree ended (see <see cref="RegionEnd"/>).</summary>
+    public int NodeEnd { get; set; } = int.MaxValue;
 
     /// <summary>Where Top's card draws, in the surface's own coordinates. Settable because an anchored Top's card is
     /// the node after the one that begins it.</summary>

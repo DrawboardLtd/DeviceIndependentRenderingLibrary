@@ -177,4 +177,139 @@ public sealed class PrototypePlayerTests
         rect.Width.ShouldBe(360f);
         rect.X.ShouldBe(180f, "centred");
     }
+
+    private const string WideScreenJson = """
+        { "width": 360, "height": 640, "entry": "a", "screens": [ { "id": "a", "root": {
+          "kind": "hstack", "gap": 0, "background": "PanelBg", "children": [
+            { "kind": "button", "text": "Near", "action": "set:inside=true" },
+            { "kind": "box", "width": 600, "height": 40, "color": "Accent" },
+            { "kind": "button", "text": "Far", "action": "set:outside=true" } ] } } ] }
+        """;
+
+    [Fact]
+    public void ValueChangedNamesTheChangedValueAndIsQuietWhenNothingChanged()
+    {
+        var state = new PrototypeState();
+        var names = new List<string>();
+        var changed = 0;
+        state.ValueChanged += names.Add;
+        state.Changed += () => changed++;
+
+        state.Set("a", "1");
+        state.Set("a", "1");
+        state.Set("b", true);
+        state.SetQuietly("c", "x");
+
+        names.ShouldBe(["a", "b"]);
+        changed.ShouldBe(2);
+    }
+
+    [Fact]
+    public void TwoPlayersOverOneStateShareItsValues()
+    {
+        var loaded = Prototype.Load(WideScreenJson);
+        loaded.Problems.ShouldBeEmpty();
+        var state = new PrototypeState();
+        var faces = new PrototypeFaces { Regular = "stub.ttf" };
+        var one = new PrototypePlayer<RgbaImage>(new DeclarationStubRenderer(1000, 700), loaded.Document!, PrototypeKit.Theme, faces, state);
+        var two = new PrototypePlayer<RgbaImage>(new DeclarationStubRenderer(1000, 700), loaded.Document!, PrototypeKit.Theme, faces, state);
+
+        one.State.ShouldBeSameAs(state);
+        two.State.ShouldBeSameAs(state);
+        one.State.Set("inside", true);
+        two.State.GetBool("inside").ShouldBeTrue();
+    }
+
+    [Fact]
+    public void RenderClipsDrawingAndHitsToTheFittedRect()
+    {
+        var bounds = new RectF32(320, 30, 360, 640);
+        var renderer = new DeclarationStubRenderer(1000, 700);
+        var bare = new DeclarationStubRenderer(1000, 700);
+        var loaded = Prototype.Load(WideScreenJson);
+        loaded.Problems.ShouldBeEmpty();
+        var player = new PrototypePlayer<RgbaImage>(renderer, loaded.Document!, PrototypeKit.Theme, "stub.ttf");
+        var router = new InputRouter(player.Ui, new BackgroundTaskTracker(), () => { }) { Widgets = () => [player] };
+
+        renderer.ClipDepth.ShouldBe(0);
+        player.Render(bounds);
+        renderer.ClipDepth.ShouldBe(0, "the clip is pushed and popped");
+
+        // Every pixel outside the fitted rect is as the bare surface left it.
+        var got = renderer.Surface.Pixels;
+        var want = bare.Surface.Pixels;
+        var changedInside = false;
+        for (var y = 0; y < 700; y++)
+        {
+            for (var x = 0; x < 1000; x++)
+            {
+                var o = (y * 1000 + x) * 4;
+                var same = got.AsSpan(o, 4).SequenceEqual(want.AsSpan(o, 4));
+                var inside = x >= 320 && x < 680 && y >= 30 && y < 670;
+                if (inside) changedInside |= !same;
+                else same.ShouldBeTrue($"pixel {x},{y} outside the rect was painted");
+            }
+        }
+        changedInside.ShouldBeTrue("something was drawn inside the rect");
+
+        // The far button is laid out past the rect's right edge: no press reaches it.
+        player.GetRegisteredRegions().Where(r => r.Result is HitResult.ButtonHit { Action: "set:outside=true" })
+            .ShouldBeEmpty("a control wholly outside the rect registers no region");
+        var near = player.GetRegisteredRegions().Single(r => r.Result is HitResult.ButtonHit { Action: "set:inside=true" });
+        near.X.ShouldBeGreaterThanOrEqualTo(320f);
+        var cx = near.X + near.Width / 2f;
+        var cy = near.Y + near.Height / 2f;
+
+        // Where the far button is laid out: the row has no gap, so it starts right after the near button and the
+        // 600-wide box, on the near button's line. The press is aimed inside it, so without the clip it would land
+        // on the far button's own region (not the box's), and only the clip keeps it from firing.
+        var farX = near.X + near.Width + 600f;
+        farX.ShouldBeGreaterThanOrEqualTo(680f, "the far button lies wholly outside the fitted rect");
+        router.Handle(new InputEvent.MouseDown(farX + 2f, cy, MouseButton.Left, InputModifier.None, 1));
+        router.Handle(new InputEvent.MouseUp(farX + 2f, cy, MouseButton.Left));
+        player.Render(bounds);
+        player.State.GetBool("outside").ShouldBeFalse();
+
+        router.Handle(new InputEvent.MouseDown(cx, cy, MouseButton.Left, InputModifier.None, 1));
+        router.Handle(new InputEvent.MouseUp(cx, cy, MouseButton.Left));
+        player.Render(bounds);
+        player.State.GetBool("inside").ShouldBeTrue();
+    }
+
+    private const string StraddleJson = """
+        { "width": 360, "height": 640, "entry": "a", "screens": [ { "id": "a", "root": {
+          "kind": "hstack", "gap": 0, "background": "PanelBg", "children": [
+            { "kind": "box", "width": 340, "height": 40, "color": "Accent" },
+            { "kind": "button", "text": "Edge of the screen", "action": "set:edge=true" } ] } } ] }
+        """;
+
+    [Fact]
+    public void RenderTrimsARegionThatStraddlesTheFittedRect()
+    {
+        var bounds = new RectF32(320, 30, 360, 640);
+        var renderer = new DeclarationStubRenderer(1000, 700);
+        var loaded = Prototype.Load(StraddleJson);
+        loaded.Problems.ShouldBeEmpty();
+        var player = new PrototypePlayer<RgbaImage>(renderer, loaded.Document!, PrototypeKit.Theme, "stub.ttf");
+        var router = new InputRouter(player.Ui, new BackgroundTaskTracker(), () => { }) { Widgets = () => [player] };
+        player.Render(bounds);
+
+        // The button starts inside the rect (at 320 + 340) and runs past its right edge (680): its region is cut there.
+        var edge = player.GetRegisteredRegions().Single(r => r.Result is HitResult.ButtonHit { Action: "set:edge=true" });
+        edge.X.ShouldBe(660f, 0.5f);
+        (edge.X + edge.Width).ShouldBe(680f, 0.5f, "the region ends at the rect's right edge");
+        var cy = edge.Y + edge.Height / 2f;
+
+        // A press on the part laid out past the edge does not reach it.
+        router.Handle(new InputEvent.MouseDown(690f, cy, MouseButton.Left, InputModifier.None, 1));
+        router.Handle(new InputEvent.MouseUp(690f, cy, MouseButton.Left));
+        player.Render(bounds);
+        player.State.GetBool("edge").ShouldBeFalse();
+
+        // A press on the part inside the rect does.
+        router.Handle(new InputEvent.MouseDown(670f, cy, MouseButton.Left, InputModifier.None, 1));
+        router.Handle(new InputEvent.MouseUp(670f, cy, MouseButton.Left));
+        player.Render(bounds);
+        player.State.GetBool("edge").ShouldBeTrue();
+    }
 }

@@ -53,7 +53,7 @@ public class LayoutTextFitTests
     {
         using var renderer = new FitRenderer(400, 40);
         new Widget(renderer).Render(
-            Layout.Builder.Text(text, fontSize, trim: trim).Stretch(), new RectF32(0, 0, width, 40));
+            Layout.Builder.Text(text, fontSize, trim: trim).WStarUpToContent().HStar(), new RectF32(0, 0, width, 40));
         return renderer.Runs.ShouldHaveSingleItem();
     }
 
@@ -188,12 +188,92 @@ public class LayoutTextFitTests
         fontSize.ShouldBe(TextFit.DefaultMinFontSize);
     }
 
-    [Fact]
-    public void AZeroWidthRect_LeavesTheRunAlone()
+    private static List<(string Text, float FontSize)> PaintRuns(string text, float fontSize, float width, TextTrim trim)
     {
-        // Nothing is known about the space (a slot that resolved to nothing, a pre-layout frame), so nothing
-        // is given up — the alternative is silently replacing content with "…" on a transient frame.
-        Paint("abcdefghij", 10f, 0f, TextTrim.End).ShouldBe(("abcdefghij", 10f));
+        using var renderer = new FitRenderer(400, 40);
+        new Widget(renderer).Render(
+            Layout.Builder.Text(text, fontSize, trim: trim).WStarUpToContent().HStar(), new RectF32(0, 0, width, 40));
+        return [.. renderer.Runs];
+    }
+
+    [Theory]
+    [InlineData(TextTrim.End)]
+    [InlineData(TextTrim.Start)]
+    [InlineData(TextTrim.Middle)]
+    [InlineData(TextTrim.Shrink)]
+    public void AZeroWidthRect_DrawsNoRun(TextTrim trim)
+    {
+        // The engine gave the run no room (#345): drawing it whole lands it on its neighbours.
+        PaintRuns("abcdefghij", 10f, 0f, trim).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void AZeroWidthRect_UnderNone_StillDrawsTheWholeRun()
+        => PaintRuns("abcdefghij", 10f, 0f, TextTrim.None).ShouldBe([("abcdefghij", 10f)]);
+
+    [Theory]
+    [InlineData(TextTrim.End)]
+    [InlineData(TextTrim.Start)]
+    [InlineData(TextTrim.Middle)]
+    public void ARectNarrowerThanTheEllipsis_DrawsNoRun(TextTrim trim)
+    {
+        // The ellipsis is 5 wide at 10f; in 3 it would spill onto the neighbour.
+        PaintRuns("abcdefghij", 10f, 3f, trim).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void ASqueezedWStarRun_DrawsNothingBesideAFixedBlock()
+    {
+        // A filled block painted BEFORE the run, the red run squeezed to no room after it (drawn whole it would land
+        // beside the block, at x=60), and a transparent block that takes the rest: the whole row must equal the row
+        // with no text.
+        var font = Path.Combine(AppContext.BaseDirectory, "Fonts", "DejaVuSans.ttf");
+        var red = new RGBAColor32(200, 30, 30, 255);
+        byte[] Row(string question)
+        {
+            using var renderer = new RgbaImageRenderer(200, 30);
+            renderer.Surface.Clear(new RGBAColor32(255, 255, 255, 255));
+            var widget = new RealWidget(renderer, font);
+            widget.Render(
+                Layout.Builder.HStack(
+                    Layout.Builder.Box(0, 0, new RGBAColor32(30, 60, 200, 255)).WFixed(60f),
+                    Layout.Builder.Text(question, 14f, color: red, trim: TextTrim.End).WStarUpToContent(),
+                    Layout.Builder.Box(0, 0).WFixed(60f)),
+                new RectF32(0, 0, 100, 30));
+            return [.. renderer.Surface.Pixels];
+        }
+
+        Row("Are you sure you want to delete everything?").ShouldBe(Row(""));
+    }
+
+    [Fact]
+    public void ACheckboxLabelInAnAutoWidthColumn_StillDrawsItsText()
+    {
+        // A plain WStar counts nothing in an Auto parent's natural width, so the label is arranged 0 wide
+        // though nothing squeezed it; it is drawn whole, as before #345 (prototype_sample_form_360x640.png).
+        var font = Path.Combine(AppContext.BaseDirectory, "Fonts", "DejaVuSans.ttf");
+        var style = new Layout.CheckboxStyle(
+            new RGBAColor32(0x20, 0x20, 0x28, 0xff), new RGBAColor32(0x60, 0xd0, 0x60, 0xff),
+            new RGBAColor32(0xc0, 0xc0, 0xc0, 0xff), new RGBAColor32(0x50, 0x50, 0x58, 0xff));
+        byte[] Draw(string label)
+        {
+            using var renderer = new RgbaImageRenderer(200, 30);
+            renderer.Surface.Clear(new RGBAColor32(0, 0, 0, 255));
+            new RealWidget(renderer, font).Render(
+                Layout.Builder.VStack(Layout.Builder.Checkbox(label, false, _ => { }, style)), new RectF32(0, 0, 200, 30));
+            return [.. renderer.Surface.Pixels];
+        }
+
+        Draw("Notify me").ShouldNotBe(Draw(""));
+    }
+
+    private sealed class RealWidget(Renderer<RgbaImage> renderer, string font) : PixelWidgetBase<RgbaImage>(renderer)
+    {
+        public void Render(Layout.Node root, RectF32 bounds)
+        {
+            BeginFrame();
+            RenderLayout(root, bounds, font, scale: DesignScale.One);
+        }
     }
 
     [Fact]

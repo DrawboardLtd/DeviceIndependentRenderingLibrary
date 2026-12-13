@@ -1086,6 +1086,124 @@ public class InputRouterTests
         harness.Router.Tooltip.ShouldBeNull("the popover's backdrop covers the button");
     }
 
+    /// <summary>
+    /// #408: in ONE widget, a popover whose row states no tooltip, placed over a tooltipped run. The backdrop
+    /// ends the walk as a surface does, so the run underneath says nothing through the row.
+    /// </summary>
+    private static Layout.Node RunUnderPopover(PopoverState popover, Layout.Node content)
+        => Layout.Builder.Overlay(
+            Layout.Builder.VStack(
+                Layout.Builder.Box(200f, 20f).RowH(20f).WithTooltip("Cool the camera").BgHover(Lit),
+                Layout.Builder.Spacer().Stretch()).Stretch(),
+            Layout.Builder.Popover(new RectF32(40f, 0f, 20f, 10f), content, popover));
+
+    [Fact]
+    public void ARowInAnOpenPopoverWithNoTooltipDoesNotLetTheRunItCoversExplainItself()
+    {
+        var harness = new Harness();
+        var popover = new PopoverState();
+        popover.Open();
+        harness.Paint(front: RunUnderPopover(popover, Layout.Builder.Box(50f, 30f)));
+
+        harness.Move(50f, 15f);
+        harness.Clock.Advance(harness.Router.TooltipDelay);
+
+        harness.Router.Tooltip.ShouldBeNull("the row is over the run, and the popover's backdrop ends the lookup");
+    }
+
+    [Fact]
+    public void ARowInAnOpenPopoverWithItsOwnTooltipStillShowsIt()
+    {
+        var harness = new Harness();
+        var popover = new PopoverState();
+        popover.Open();
+        harness.Paint(front: RunUnderPopover(popover, Layout.Builder.Box(50f, 30f).WithTooltip("Row tip")));
+
+        harness.Move(50f, 15f);
+        harness.Clock.Advance(harness.Router.TooltipDelay);
+
+        harness.Router.Tooltip.ShouldNotBeNull().Text.ShouldBe("Row tip");
+    }
+
+    [Fact]
+    public void ATooltippedRegionInAWidgetBeneathAnOpenPopoversContentStaysSilent()
+    {
+        var harness = new Harness();
+        var popover = new PopoverState();
+        popover.Open();
+        harness.Paint(
+            back: Layout.Builder.VStack(
+                Layout.Builder.Box(200f, 20f).RowH(20f).WithTooltip("Cool the camera"),
+                Layout.Builder.Spacer().Stretch()).Stretch(),
+            front: Layout.Builder.Popover(new RectF32(40f, 0f, 20f, 10f), Layout.Builder.Box(50f, 30f), popover));
+
+        harness.Move(50f, 15f);
+        harness.Clock.Advance(harness.Router.TooltipDelay);
+
+        harness.Router.Tooltip.ShouldBeNull();
+    }
+
+    [Fact]
+    public void TheRunsTooltipIsDueAgainOnceThePopoverHasClosedAndTheFrameIsRepainted()
+    {
+        var harness = new Harness();
+        var popover = new PopoverState();
+        popover.Open();
+        harness.Paint(front: RunUnderPopover(popover, Layout.Builder.Box(50f, 30f)));
+        harness.Move(50f, 15f);
+        harness.Clock.Advance(harness.Router.TooltipDelay);
+        harness.Router.Tooltip.ShouldBeNull();
+
+        popover.Close();
+        harness.Paint(front: RunUnderPopover(popover, Layout.Builder.Box(50f, 30f)));
+        harness.Move(51f, 15f);
+        harness.Clock.Advance(harness.Router.TooltipDelay);
+
+        harness.Router.Tooltip.ShouldNotBeNull().Text.ShouldBe("Cool the camera");
+    }
+
+    [Fact]
+    public void AMoveInsideAPopoverOverARowWithNoHoverFillAboveACoveredHoverNodeAsksForNoFrame()
+    {
+        var harness = new Harness();
+        var popover = new PopoverState();
+        popover.Open();
+        harness.Paint(front: RunUnderPopover(popover, Layout.Builder.Box(50f, 30f)));
+        var before = harness.Redraws;
+
+        // The FIRST move is the one the lookup decides: with no previous position, a found node asks for a frame.
+        harness.Move(50f, 15f);
+        harness.Redraws.ShouldBe(before, "the painter declines to light the covered run, so no frame is due");
+        harness.Move(55f, 16f);
+
+        harness.Redraws.ShouldBe(before);
+    }
+
+    /// <summary>
+    /// A popover inside another popover's content: its backdrop ends the router's tooltip walk, matching where a
+    /// click goes, so an outer row under it says nothing. The painter's hover fill for that case is left as it was.
+    /// </summary>
+    [Fact]
+    public void ATooltipOnAnOuterPopoverRowUnderAnInnerPopoversBackdropStaysSilent()
+    {
+        var harness = new Harness();
+        var outer = new PopoverState();
+        var inner = new PopoverState();
+        outer.Open();
+        inner.Open();
+        harness.Paint(front: Layout.Builder.Popover(
+            new RectF32(40f, 0f, 20f, 10f),
+            Layout.Builder.Overlay(
+                Layout.Builder.Box(50f, 30f).WithTooltip("Outer row"),
+                Layout.Builder.Popover(new RectF32(150f, 100f, 20f, 10f), Layout.Builder.Box(10f, 10f), inner)),
+            outer));
+
+        harness.Move(50f, 15f);
+        harness.Clock.Advance(harness.Router.TooltipDelay);
+
+        harness.Router.Tooltip.ShouldBeNull();
+    }
+
     [Fact]
     public void ARegionsTooltipSideReachesTheRequestAndBelowIsTheDefault()
     {
@@ -1391,5 +1509,30 @@ public class InputRouterTests
 
         harness.Press(75f, 10f);
         heard.ShouldBe(["front"], "two overlapping containers: the one painted last takes the press");
+    }
+
+    [Fact]
+    public void AnIdleAfterPaintKeepsTheKeyboardListThePaintedFramePublished()
+    {
+        // AfterPaint walks the declared lists only when a widget painted since the last call (or the widget list changed);
+        // an idle call reuses the last walk. The list the keyboard holds must survive that, and a new paint must refresh it.
+        var harness = new Harness();
+        var cursor = new ListCursor();
+        cursor.Open("rows", 0);
+        harness.Paint(front: Layout.Builder.HStack(Layout.Builder.Box(50f, 20f).Clickable(new HitResult.ListItemHit("rows", 0), _ => { }))
+            .ListOf(cursor, "rows").WFixed(50f).HFixed(20f));
+
+        harness.Router.AfterPaint();
+        harness.Press(10f, 10f);
+        harness.Router.AfterPaint();
+        harness.Front.Ui.KeyboardListId.ShouldBe("rows", "the pressed list holds the keyboard after a painted frame");
+
+        harness.Router.AfterPaint();
+        harness.Router.AfterPaint();
+        harness.Front.Ui.KeyboardListId.ShouldBe("rows", "idle calls (nothing painted) reuse the walk and publish the same list");
+
+        harness.Paint(front: Layout.Builder.Spacer());
+        harness.Router.AfterPaint();
+        harness.Front.Ui.KeyboardListId.ShouldBeNull("a painted frame without the list walks again and the list is gone");
     }
 }

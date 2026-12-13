@@ -77,6 +77,13 @@ public abstract partial record Node
     /// motion; without one this is inert.</summary>
     public Node BgHover(RGBAColor32 color) => this with { HoverBackground = color };
 
+    /// <summary>Fill for a node that is both hovered and the list cursor's row. See <see cref="Node.FocusHoverBackground"/>.</summary>
+    public Node BgFocusHover(RGBAColor32 color) => this with { FocusHoverBackground = color };
+
+    /// <summary>Paint <paramref name="color"/> instead of <see cref="Node.Bg"/> while the pointer is over the nearest
+    /// enclosing node with a hit (see <see cref="Node.HitHoverBackground"/>).</summary>
+    public Node BgHoverWithHit(RGBAColor32 color) => this with { HitHoverBackground = color };
+
     /// <summary>
     /// Paints <paramref name="color"/> instead of the hover, focus and ordinary background while the primary button is
     /// held down on this node. See <see cref="Node.PressedBackground"/>.
@@ -91,6 +98,28 @@ public abstract partial record Node
     public Node UnderlineOnHover() => this is Leaf { Content: Content.Text t } leaf
         ? leaf with { Content = t with { UnderlineOnHover = true } }
         : this;
+
+    /// <summary>Sets this text leaf's weight (<see cref="Content.Text.Weight"/>); bold by default. A no-op on a node that is not a text leaf.</summary>
+    public Node Bold(bool bold = true) => this is Leaf { Content: Content.Text t } leaf
+        ? leaf with { Content = t with { Weight = bold ? TextWeight.Bold : TextWeight.Regular } }
+        : this;
+
+    /// <summary>Sets this text leaf's face (<see cref="Content.Text.Face"/>); monospace by default. A no-op on a node that is not a text leaf.</summary>
+    public Node Mono(bool mono = true) => this is Leaf { Content: Content.Text t } leaf
+        ? leaf with { Content = t with { Face = mono ? TextFace.Mono : TextFace.Ui } }
+        : this;
+
+    /// <summary>Shows this node only while the pointer is in its row, or the row is selected. See <see cref="Node.RevealsOnRowHover"/>.</summary>
+    public Node RevealOnRowHover() => this with { RevealsOnRowHover = true };
+
+    /// <summary>Makes this node a row for <see cref="Node.RevealsOnRowHover"/> children without a hit. See <see cref="Node.IsHoverRow"/>.</summary>
+    public Node HoverRow() => this with { IsHoverRow = true };
+
+    /// <summary>Shows <paramref name="form"/> in this node's place for <paramref name="milliseconds"/> after its hit is pressed. See <see cref="Node.PressConfirm"/>.</summary>
+    public Node ConfirmPress(Content form, int milliseconds) => this with { PressConfirm = new PressConfirmation(form, milliseconds) };
+
+    /// <summary>Marks this node as the selected row, which keeps a <see cref="Node.RevealsOnRowHover"/> node under it shown. See <see cref="Node.IsSelected"/>.</summary>
+    public Node Selected(bool selected = true) => this with { IsSelected = selected };
 
     /// <summary>Paint <paramref name="color"/> instead of <see cref="Node.Bg"/> while the keyboard
     /// cursor is on this node. See <see cref="Node.FocusBackground"/> — it resolves against this node's
@@ -107,6 +136,11 @@ public abstract partial record Node
     /// Left/Right step it) that, with <paramref name="selectOnStep"/>, also acts on the row each step lands on.</summary>
     public Node ListOf(ListCursor cursor, string listId, bool horizontal, bool selectOnStep = false)
         => this with { DeclaredList = new DIR.Lib.DeclaredList(cursor, listId) { Horizontal = horizontal, SelectOnStep = selectOnStep } };
+
+    /// <summary><see cref="ListOf(ListCursor, string, bool, bool)"/> that also lets a bare Space press the cursor's row
+    /// (<see cref="DIR.Lib.DeclaredList.ActivateOnSpace"/>). A separate overload, not an optional parameter, which would break compiled callers.</summary>
+    public Node ListOf(ListCursor cursor, string listId, bool horizontal, bool selectOnStep, bool activateOnSpace)
+        => this with { DeclaredList = new DIR.Lib.DeclaredList(cursor, listId) { Horizontal = horizontal, SelectOnStep = selectOnStep, ActivateOnSpace = activateOnSpace } };
 
     /// <summary>Round the corners of this node's <see cref="Bg"/> (and a <see cref="Content.Box"/> leaf's
     /// own fill) by <paramref name="designUnits"/>. Chrome only -- arrange is unchanged, so a rounded node
@@ -313,6 +347,9 @@ public abstract partial record Node
     /// bar, a floating window. See <see cref="Node.IsSurface"/>.</summary>
     public Node AsSurface() => this with { IsSurface = true };
 
+    /// <summary>Marks this Box as a switch's knob, to be drawn sliding when its side changes. See <see cref="Node.Knob"/>.</summary>
+    public Node WithKnob(KnobSlide knob) => this with { Knob = knob };
+
     /// <summary>Drop this node from the arrangement entirely when a parent <see cref="Stack"/> would give
     /// it a main-axis extent below <paramref name="designUnits"/> -- the freed space redistributes to the
     /// surviving siblings. See <see cref="CollapseThreshold"/>.</summary>
@@ -345,17 +382,42 @@ public abstract partial record Node
         => this is Wrap wr ? wr with { FirstLineReserve = reserve } : this;
 
     /// <summary>
+    /// On a <see cref="Split"/>, the least the second pane keeps (design units); the first pane gives way. A no-op on
+    /// any other node. See <see cref="Split.MinSecondExtent"/>.
+    /// </summary>
+    public Node WithMinSecondExtent(float minExtent)
+        => this is Split sp ? sp with { MinSecondExtent = minExtent } : this;
+
+    /// <summary>
     /// On a <see cref="Wrap"/>, a measured node drawn flush at the main end of the first line while later
     /// lines use the full extent; a no-op on any other node. See <see cref="Wrap.FirstLineTrailing"/>.
     /// </summary>
     public Node WithFirstLineTrailing(Node trailing)
         => this is Wrap wt ? wt with { FirstLineTrailing = trailing } : this;
 
+    /// <summary>On a <see cref="Wrap"/>, a bar drawn behind each arranged line; a no-op on any other node.
+    /// See <see cref="Wrap.LineBar"/>.</summary>
+    public Node WithLineBar(WrapLineBarStyle? style)
+        => this is Wrap wb ? wb with { LineBar = style } : this;
+
     /// <summary>
     /// Declares the form this node takes when its natural width does not fit the room offered: the node itself is the
     /// full form and <paramref name="narrow"/> replaces it whole when it is too wide. See <see cref="Node.NarrowForm"/>.
     /// </summary>
     public Node OrWhenNarrow(Node narrow) => this with { NarrowForm = narrow };
+
+    /// <summary>The form this node takes on a character-cell grid: <paramref name="cell"/> replaces it whole when the
+    /// measure context says <see cref="IMeasureContext{T}.IsCellGrid"/>, and is ignored elsewhere. See <see cref="Node.CellForm"/>.</summary>
+    public Node OrInCells(Node cell) => this with { CellForm = cell };
+
+    /// <summary>Names this node, and its <see cref="Node.NarrowForm"/> and <see cref="Node.CellForm"/> too, so whichever form
+    /// the engine arranges carries the id. See <see cref="Node.Id"/>.</summary>
+    public Node WithId(string id) => this with
+    {
+        Id = id,
+        NarrowForm = NarrowForm?.WithId(id),
+        CellForm = CellForm?.WithId(id),
+    };
 
     /// <summary>
     /// Extra main-axis space before this child in a flow, suppressed when it starts a line. See

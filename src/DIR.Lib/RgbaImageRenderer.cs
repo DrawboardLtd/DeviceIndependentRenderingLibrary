@@ -18,7 +18,53 @@ public class RgbaImageRenderer : Renderer<RgbaImage>
     private readonly bool _ownsRasterizer;
 
     // Glyph cache: (fontPath, fontSize, rune) → GlyphBitmap
-    private readonly Dictionary<(string Font, float Size, Rune Rune), GlyphBitmap> _glyphCache = new();
+    /// <summary>The default for <see cref="GlyphCacheMaxEntries"/>.</summary>
+    public const int DefaultGlyphCacheMaxEntries = 1 << 16;
+
+    /// <summary>The default for <see cref="GlyphCacheMaxBytes"/>: 256 MiB.</summary>
+    public const long DefaultGlyphCacheMaxBytes = 256L << 20;
+
+    private int _glyphCacheMaxEntries = DefaultGlyphCacheMaxEntries;
+    private long _glyphCacheMaxBytes = DefaultGlyphCacheMaxBytes;
+    private BoundedCache<(string Font, float Size, Rune Rune), GlyphBitmap> _glyphCache =
+        NewGlyphCache(DefaultGlyphCacheMaxEntries, DefaultGlyphCacheMaxBytes);
+
+    private static BoundedCache<(string Font, float Size, Rune Rune), GlyphBitmap> NewGlyphCache(int maxEntries, long maxBytes) =>
+        new(maxEntries, maxBytes, bitmap => bitmap.Rgba?.Length ?? 0);
+
+    /// <summary>
+    /// The most glyphs this renderer's cache keeps (one per font, rounded size and rune); the oldest
+    /// generation is dropped past it and a dropped glyph is rasterized again, to the same pixels. Default
+    /// <see cref="DefaultGlyphCacheMaxEntries"/>, which a document page does not reach. Setting it empties
+    /// the cache; at least 2.
+    /// </summary>
+    public int GlyphCacheMaxEntries
+    {
+        get => _glyphCacheMaxEntries;
+        set
+        {
+            _glyphCache = NewGlyphCache(value, _glyphCacheMaxBytes);
+            _glyphCacheMaxEntries = value;
+        }
+    }
+
+    /// <summary>
+    /// The most bytes this renderer's glyph cache keeps, each entry counted as its bitmap plus a fixed
+    /// per-entry overhead. Default <see cref="DefaultGlyphCacheMaxBytes"/>. Setting it empties the cache.
+    /// A tiny app can set a few MiB. Must be at least 192 (twice the 96-byte per-entry overhead), as
+    /// <see cref="GlyphCacheMaxEntries"/> must be at least 2; a lower value throws
+    /// <see cref="ArgumentOutOfRangeException"/>. A glyph whose bitmap plus the 96-byte per-entry
+    /// overhead is larger than half the limit (a generation's share) is not kept at all.
+    /// </summary>
+    public long GlyphCacheMaxBytes
+    {
+        get => _glyphCacheMaxBytes;
+        set
+        {
+            _glyphCache = NewGlyphCache(_glyphCacheMaxEntries, value);
+            _glyphCacheMaxBytes = value;
+        }
+    }
 
     // Reused per-line shaping buffer (cleared + refilled by ITextShaper.Shape each call) so
     // DrawText/MeasureText allocate nothing per call after warmup.
@@ -80,6 +126,43 @@ public class RgbaImageRenderer : Renderer<RgbaImage>
         => Surface.SetClip(rect.UpperLeft.X, rect.UpperLeft.Y, rect.LowerRight.X, rect.LowerRight.Y);
 
     protected override void ClearClip() => Surface.ResetClip();
+
+    /// <summary>
+    /// Draws <paramref name="image"/> stretched (nearest sample) over <paramref name="dest"/>, alpha-blended and
+    /// clipped. Through <see cref="RgbaImage.BlendPixelAt"/>, so the clip and a content transform both apply.
+    /// </summary>
+    public override void DrawImage(RgbaImage image, in RectInt dest)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        var x0 = dest.UpperLeft.X;
+        var y0 = dest.UpperLeft.Y;
+        var dw = dest.LowerRight.X - x0;
+        var dh = dest.LowerRight.Y - y0;
+        if (dw <= 0 || dh <= 0 || image.Width <= 0 || image.Height <= 0) return;
+        // The clip is a device rect; on a content-mapped surface it is taken back to content coordinates, so only
+        // the rows and columns that land inside it are walked and a destination far larger than the surface costs
+        // what it covers.
+        var (dcx0, dcy0, dcx1, dcy1) = Surface.ClipBounds;
+        var (cx0, cy0, cx1, cy1) = Surface.UnmapRect(dcx0, dcy0, dcx1, dcy1);
+        var src = image.Pixels;
+        var yStart = Math.Clamp(cy0 - y0, 0, dh);
+        var yEnd = Math.Clamp(cy1 - y0, 0, dh);
+        var xStart = Math.Clamp(cx0 - x0, 0, dw);
+        var xEnd = Math.Clamp(cx1 - x0, 0, dw);
+        for (var y = yStart; y < yEnd; y++)
+        {
+            var dy = y0 + y;
+            var sy = (int)((long)y * image.Height / dh);
+            for (var x = xStart; x < xEnd; x++)
+            {
+                var dx = x0 + x;
+                var i = (sy * image.Width + (int)((long)x * image.Width / dw)) * 4;
+                var a = src[i + 3];
+                if (a == 0) continue;
+                Surface.BlendPixelAt(dx, dy, new RGBAColor32(src[i], src[i + 1], src[i + 2], a));
+            }
+        }
+    }
 
     public override void FillRectangle(in RectInt rect, RGBAColor32 fillColor)
         => Surface.FillRect(rect.UpperLeft.X, rect.UpperLeft.Y, rect.LowerRight.X, rect.LowerRight.Y, fillColor);
@@ -422,11 +505,21 @@ public class RgbaImageRenderer : Renderer<RgbaImage>
         }
     }
 
+    /// <summary>
+    /// Entries in this renderer's glyph cache (one per font, rounded size and rune drawn or measured, evicted
+    /// only past <see cref="GlyphCacheMaxEntries"/> or <see cref="GlyphCacheMaxBytes"/>) and the bytes they
+    /// are counted as: bitmap bytes plus a fixed per-entry overhead.
+    /// </summary>
+    public GlyphCacheFootprint GlyphCache
+    {
+        get => new(_glyphCache.Count, _glyphCache.Bytes);
+    }
+
     private GlyphBitmap GetGlyph(string fontPath, float fontSize, Rune rune)
     {
         fontSize = MathF.Round(fontSize);
         var key = (fontPath, fontSize, rune);
-        if (_glyphCache.TryGetValue(key, out var cached))
+        if (_glyphCache.TryGet(key, out var cached))
             return cached;
 
         var bitmap = _rasterizer.RasterizeGlyph(fontPath, fontSize, rune);
@@ -438,7 +531,7 @@ public class RgbaImageRenderer : Renderer<RgbaImage>
         if (bitmap.AdvanceX == 0f && Rune.IsWhiteSpace(rune))
             bitmap = new GlyphBitmap([], 0, 0, 0, 0, GetGlyph(fontPath, fontSize, new Rune('n')).AdvanceX);
 
-        _glyphCache[key] = bitmap;
+        _glyphCache.Add(key, bitmap);
         return bitmap;
     }
 
@@ -567,3 +660,6 @@ public class RgbaImageRenderer : Renderer<RgbaImage>
         _glyphCache.Clear();
     }
 }
+
+/// <summary>What an <see cref="RgbaImageRenderer"/>'s glyph cache holds: entries and bitmap bytes.</summary>
+public readonly record struct GlyphCacheFootprint(int Entries, long BitmapBytes);

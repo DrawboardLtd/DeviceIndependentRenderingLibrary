@@ -15,17 +15,15 @@
     <PackageReference Include="Microsoft.Testing.Extensions.TrxReport" />
     <PackageReference Include="Shouldly" />
     <PackageReference Include="xunit.v3" />
-    <!-- The baseline / stretchy / render-acceptance tests use SharpAstro.Png directly
-         (PNG artifacts + decoded baseline comparison), but deliberately do NOT declare
-         it: it arrives transitively via DIR.Lib -> SharpAstro.Fonts (which needs it for
-         CBDT emoji decoding), and that keeps in-tree and CI restores consistent. A
-         direct pin here would fight the transitive version and NU1605 whenever the
-         local Codecs sibling (or a future published Fonts.Lib) is ahead of the pin.
-         If SharpAstro.Fonts ever drops its Png dependency, re-add a reference here. -->
+    <!-- The baseline / stretchy / render-acceptance tests use SharpAstro.Png directly (PNG artifacts + decoded
+         baseline comparison), but do not declare it: DIR.Lib declares it itself (a prototype image is decoded
+         there) and it flows here through the ProjectReference, so one pin serves both and in-tree and CI
+         restores stay consistent. A direct pin here would only fight that one with NU1605. -->
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\DIR.Lib\DIR.Lib.csproj" />
+    <ProjectReference Include="..\DIR.Lib.Testing\DIR.Lib.Testing.csproj" />
     <!-- A plain reference, not an analyzer: SignalDirectoryGeneratorTests drives the generator itself, with
          DEBUG defined, because the generator emits nothing in the Release build CI tests. -->
     <ProjectReference Include="..\DIR.Lib.SourceGenerators\DIR.Lib.SourceGenerators.csproj" />
@@ -35,6 +33,11 @@
   <!-- The directory the Release build of src/DIR.Lib packs its nupkg into, baked in for InspectorPackageTests. -->
   <ItemGroup>
     <AssemblyMetadata Include="DirLibPackageDir" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\DIR.Lib\bin\Release\'))" />
+  </ItemGroup>
+
+  <!-- Where the Release build of src/DIR.Lib.Testing packs its nupkg, baked in for TestingPackageTests. -->
+  <ItemGroup>
+    <AssemblyMetadata Include="DirLibTestingPackageDir" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\DIR.Lib.Testing\bin\Release\'))" />
   </ItemGroup>
 
   <ItemGroup>

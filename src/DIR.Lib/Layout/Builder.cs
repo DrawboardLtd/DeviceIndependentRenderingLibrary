@@ -298,6 +298,11 @@ public static partial class Builder
     /// The content registers after the backdrop, so its own cursors still win.
     /// </para>
     /// <para>
+    /// The backdrop also ends the router's tooltip and hover lookups, as a surface does: a popover row that
+    /// states no tooltip no longer lets the tooltip of a run it covers through (#408). The content registers
+    /// after the backdrop, so a row's own tooltip still wins.
+    /// </para>
+    /// <para>
     /// The one press the backdrop does NOT keep to itself is one that lands on a TRIGGER beneath it -- a
     /// node declared <see cref="Node.Opens"/> -- which the router lets through so a bar of cards switches
     /// in one press. The scrim says which popover it dismisses (<see cref="Node.DismissesPopover"/>) for
@@ -342,7 +347,11 @@ public static partial class Builder
     /// </list>
     /// <para>
     /// The group is a horizontal stack sized by its parent: give it a height (<c>.HFixed</c> / <c>RowH</c> on
-    /// the row it sits in). Segments share the width equally unless the style fixes one.
+    /// the row it sits in). Segments share the width equally unless the style fixes one
+    /// (<see cref="ButtonGroupStyle.SegmentWidth"/>) or sizes them to the widest option
+    /// (<see cref="ButtonGroupStyle.EqualToWidest"/>). That last mode returns a one-row grid with an Auto
+    /// width, so the group has an intrinsic width of N x (widest content + 2 x padding) + (N-1) x gap, and
+    /// sits at Auto width in its row (a Star width would stretch it again).
     /// </para>
     /// </remarks>
     /// <param name="fontSize">Label size, and the icon size for an icon segment, in design units.</param>
@@ -359,12 +368,17 @@ public static partial class Builder
             var option = options[i];
             var isSelected = comparer.Equals(option.Value, selected);
             var enabled = option.DisabledReason is null;
-            var contentColour = isSelected ? style.SelectedContent : style.UnselectedContent;
+            var contentColour = option.Ink ?? (isSelected ? style.SelectedContent : style.UnselectedContent);
 
             var face = option.Icon is { } icon
                 ? Icon(icon, fontSize, contentColour)
-                : Text(option.Label ?? string.Empty, fontSize, contentColour, TextAlign.Center, TextAlign.Center);
+                : Text(option.Label ?? string.Empty, fontSize, contentColour, TextAlign.Center, TextAlign.Center,
+                    widthSample: option.WidthSample);
             face = face.WStar().HStar();
+            if (style.SegmentPadding > 0f)
+            {
+                face = face.PadX(style.SegmentPadding);
+            }
 
             // Background, radius and hover on the FACE, which is the whole segment or its inset band.
             var fill = option.Fill ?? (isSelected ? style.SelectedFill : style.UnselectedFill);
@@ -383,9 +397,12 @@ public static partial class Builder
 
             // The press covers the whole cell even when the look is an inset pill, so the hit sits on the
             // OUTER node: the engine binds a node's background and its hit to the same rect, so an inset
-            // background and a full-height hit cannot share one leaf.
+            // background and a full-height hit cannot share one leaf. The face is never shorter than its label
+            // (a Min of the font size): on a grid of whole rows a one-row segment split 1/8, 3/4, 1/8 floors the
+            // face to nothing and gives the row to the bottom spacer, so a terminal drew a switch of blank cells
+            // that still took clicks (pilot #1071). Where the band is taller than the label already, nothing moves.
             var cell = style.InsetFraction < 1f
-                ? VStack(Spacer().HStar(insetWeight), face.HStar(style.InsetFraction), Spacer().HStar(insetWeight))
+                ? VStack(Spacer().HStar(insetWeight), face.HStar(style.InsetFraction, min: fontSize), Spacer().HStar(insetWeight))
                 : face;
             cell = style.SegmentWidth is { } width ? cell.WFixed(width).HStar() : cell.WStar().HStar();
 
@@ -408,6 +425,11 @@ public static partial class Builder
             }
 
             segments[i] = cell;
+        }
+
+        if (style.EqualToWidest && style.SegmentWidth is null && segments.Length > 0)
+        {
+            return Grid(segments.Length, segments).WithGaps(0f, style.Gap).HStar();
         }
 
         return HStack(segments).WithGap(style.Gap);

@@ -337,6 +337,20 @@ public sealed class InputRouter(WindowUiSettings ui, BackgroundTaskTracker track
             _seenBegins.Remove(key);
         }
 
+        // A focus move (or a list that appeared or went) changes which list holds the keyboard without a press. The lists
+        // are walked again only when the painted set may have changed: some widget painted, or the widget list changed.
+        // A frame that painted nothing (an idle AfterPaint) reuses the last walk, which a press also refreshes.
+        if (anyPainted || _stale.Count > 0 || widgets.Count != _listsWalkedFor)
+        {
+            CollectDeclaredLists(widgets);
+            _listsWalkedFor = widgets.Count;
+        }
+
+        if (PublishKeyboardList(widgets))
+        {
+            requestRedraw();
+        }
+
         var settled = ui.PointerClaimSettled;
         for (var i = 0; i < widgets.Count && settled; i++)
         {
@@ -570,7 +584,10 @@ public sealed class InputRouter(WindowUiSettings ui, BackgroundTaskTracker track
         widgets[w].CollectPaintedRegions(into);
         if (w == modal)
         {
-            into.RemoveRange(before, Math.Min(ui.PaintedModal!.RegionStart, into.Count - before));
+            var claim = ui.PaintedModal!;
+            var count = into.Count - before;
+            if (claim.RegionEnd < count) into.RemoveRange(before + claim.RegionEnd, count - claim.RegionEnd);
+            into.RemoveRange(before, Math.Min(claim.RegionStart, into.Count - before));
         }
     }
 
@@ -588,7 +605,10 @@ public sealed class InputRouter(WindowUiSettings ui, BackgroundTaskTracker track
         widgets[w].CollectPaintedNodes(into);
         if (w == modal)
         {
-            into.RemoveRange(before, Math.Min(ui.PaintedModal!.NodeStart, into.Count - before));
+            var claim = ui.PaintedModal!;
+            var count = into.Count - before;
+            if (claim.NodeEnd < count) into.RemoveRange(before + claim.NodeEnd, count - claim.NodeEnd);
+            into.RemoveRange(before, Math.Min(claim.NodeStart, into.Count - before));
         }
     }
 
@@ -1414,7 +1434,10 @@ public sealed class InputRouter(WindowUiSettings ui, BackgroundTaskTracker track
             return true;
         }
 
-        if (key.Key is InputKey.Up or InputKey.Down or InputKey.Left or InputKey.Right or InputKey.Enter && HandleDeclaredListKey(key))
+        // Space reaches a declared list only with no text field focused (a field types it), and HandleDeclaredListKey
+        // hands it on only to a list that opted in (DeclaredList.ActivateOnSpace).
+        if ((key.Key is InputKey.Up or InputKey.Down or InputKey.Left or InputKey.Right or InputKey.Enter
+                || key.Key is InputKey.Space && ui.Focus.Current is null) && HandleDeclaredListKey(key))
         {
             requestRedraw();
             return true;
@@ -1431,6 +1454,8 @@ public sealed class InputRouter(WindowUiSettings ui, BackgroundTaskTracker track
     // arranged rect. A press anywhere else clears it. Read by DeclaredList.Active.
     private string? _pressedListId;
     private readonly List<DeclaredList> _declaredLists = [];
+    // How many widgets the last AfterPaint walk of the declared lists covered; -1 before the first.
+    private int _listsWalkedFor = -1;
     private readonly List<RectF32> _declaredBounds = [];
     private readonly List<int> _declaredOrders = [];
     private readonly List<(int Order, RectF32 Bounds)> _surfaceNodes = [];
@@ -1549,6 +1574,40 @@ public sealed class InputRouter(WindowUiSettings ui, BackgroundTaskTracker track
         {
             _pressedListId = previous;
         }
+
+        PublishKeyboardList(widgets);
+    }
+
+    // Tells every listed widget's settings which declared list holds the keyboard, for the painter's list-container ring.
+    // Returns whether it changed, so a caller after a paint can ask for the frame that shows it.
+    private bool PublishKeyboardList(IReadOnlyList<IPixelWidget> widgets)
+    {
+        string? id = null;
+        if (_declaredLists.Count > 0)
+        {
+            var focused = FocusedListId(widgets);
+            foreach (var list in _declaredLists)
+            {
+                if (focused is not null && string.Equals(list.ListId, focused, StringComparison.Ordinal)) { id = focused; break; }
+            }
+
+            if (id is null && _pressedListId is { } pressed)
+            {
+                foreach (var list in _declaredLists)
+                {
+                    if (string.Equals(list.ListId, pressed, StringComparison.Ordinal)) { id = pressed; break; }
+                }
+            }
+        }
+
+        var changed = false;
+        for (var i = 0; i < widgets.Count; i++)
+        {
+            var s = widgets[i].Ui;
+            if (!string.Equals(s.KeyboardListId, id, StringComparison.Ordinal)) { s.KeyboardListId = id; changed = true; }
+        }
+
+        return changed;
     }
 
     // Whether a declared list's container lies wholly inside the popover's claimed content.
@@ -1595,6 +1654,7 @@ public sealed class InputRouter(WindowUiSettings ui, BackgroundTaskTracker track
         if (DeclaredList.Active(_declaredLists, FocusedListId(widgets), _pressedListId) is not { } active) return false;
 
         // Up/Down belong to a vertical list and Left/Right to a horizontal one; the other pair is not this list's key.
+        if (key.Key is InputKey.Space && !active.ActivateOnSpace) return false;
         if (key.Key is InputKey.Left or InputKey.Right && !active.Horizontal) return false;
         if (key.Key is InputKey.Up or InputKey.Down && active.Horizontal) return false;
 
@@ -1881,7 +1941,10 @@ public sealed class InputRouter(WindowUiSettings ui, BackgroundTaskTracker track
     /// <remarks>
     /// Asked with the popover's pointer claim applied, exactly as
     /// <c>PixelWidgetBase.PointerWithin</c> asks it, or the router would request a redraw for a row an
-    /// open popover is covering and the painter would then decline to light it.
+    /// open popover is covering and the painter would then decline to light it. The claim only stops a
+    /// point outside the popover's content, so inside it the popover's backdrop node
+    /// (<see cref="Layout.Node.DismissesPopover"/>) ends the walk too: the painter declines to light a node
+    /// the content covers (<c>HoverMayAnswer</c>), and the router must not ask for a frame for one.
     /// </remarks>
     private Layout.Node? ResolveHoverNode(float x, float y)
     {
@@ -1905,13 +1968,14 @@ public sealed class InputRouter(WindowUiSettings ui, BackgroundTaskTracker track
                     continue;
                 }
 
-                if (node.HoverBackground is not null || node.PressedBackground is not null)
+                if (node.HoverBackground is not null || node.FocusHoverBackground is not null || node.PressedBackground is not null)
                 {
                     return node;
                 }
 
                 // Nothing painted before a surface lights under it, the painter's rule (Layout.Node.IsSurface).
-                if (node.IsSurface)
+                // The same for a popover's backdrop (Layout.Node.DismissesPopover): what it covers lights nothing.
+                if (node.IsSurface || node.DismissesPopover is not null)
                 {
                     return null;
                 }
@@ -1926,6 +1990,13 @@ public sealed class InputRouter(WindowUiSettings ui, BackgroundTaskTracker track
     /// transparent to this, the same rule the cursor lookup follows, so a row inside a card with a tooltip
     /// shows the card's. A surface is not (<see cref="ClickableRegion.IsSurface"/>): the walk ends there.
     /// </summary>
+    /// <remarks>
+    /// Two rules keep what an open popover covers silent. The pointer claim (<c>PointerOwner</c>) stops a
+    /// lookup outside the popover's content, which also covers a hand-made popover with no backdrop region.
+    /// Inside the content, the popover's backdrop (<see cref="ClickableRegion.Dismisses"/>) ends the walk as a
+    /// surface does, so a row with no tooltip no longer lets the tooltip of a run it covers through (#408).
+    /// The content registers after the backdrop, so a row's own tooltip still wins.
+    /// </remarks>
     private TooltipRequest? ResolveTooltip(float x, float y)
     {
         // An open popover claims the pointer, here as for the hover highlight (see ResolveHoverNode): its
@@ -1959,7 +2030,7 @@ public sealed class InputRouter(WindowUiSettings ui, BackgroundTaskTracker track
                 }
 
                 // A surface with nothing to say is not transparent: a toast's body shows no tooltip of the row beneath.
-                if (region.IsSurface)
+                if (region.IsSurface || region.Dismisses is not null)
                 {
                     return null;
                 }

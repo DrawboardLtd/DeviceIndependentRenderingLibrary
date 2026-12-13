@@ -16,6 +16,14 @@ public interface IMeasureContext<T> where T : INumber<T>
     /// <summary>Intrinsic size of a text run (glyph metrics for pixels, char count x 1 for cells).</summary>
     Size<T> MeasureText(ReadOnlySpan<char> text, float fontSize);
 
+    /// <summary>
+    /// Intrinsic size of a text run in a given face and weight (<see cref="Content.Text.Face"/>,
+    /// <see cref="Content.Text.Weight"/>). The default ignores both, so an existing context (a cell surface, whose
+    /// bold and monospace cost no width) measures as before; a pixel context measures against the face it will draw.
+    /// </summary>
+    Size<T> MeasureText(ReadOnlySpan<char> text, float fontSize, TextFace face, TextWeight weight)
+        => MeasureText(text, fontSize);
+
     /// <summary>Map a design-unit scalar (the pixel-base values on <see cref="Sizing"/>/<see cref="Node.Padding"/>)
     /// into surface units, with no axis in mind: pixels x DPI, or rounded character cells. Still the base
     /// mapping and the only one an isotropic surface needs -- <see cref="ToSurfaceX"/> and
@@ -73,12 +81,17 @@ public interface IMeasureContext<T> where T : INumber<T>
 
         // A border never rounds away: one surface unit at least. A cell context answers one cell per side;
         // Console.Lib's overrides this in its own flight.
-        return request.Kind == ExtentKind.Border && request.Value > 0f && mapped < T.One ? T.One : mapped;
+        if (request.Kind != ExtentKind.Border || request.Value <= 0f) return mapped;
+
+        // And it is a whole number of surface units: the painter strokes it in whole pixels, so a fractional reservation
+        // (1.5 at 150%) left the children's fills over the stroke's last row, a ring 1 px thick where it was drawn 2 (#392).
+        mapped = T.CreateTruncating(MathF.Round(float.CreateTruncating(mapped)));
+        return mapped < T.One ? T.One : mapped;
     }
 
     /// <summary>
     /// A value that names everything this context's measures depend on: the metrics behind
-    /// <see cref="MeasureText"/> and the <see cref="ToSurface"/> family (scale, font, fallback). Two contexts whose keys
+    /// <see cref="MeasureText(ReadOnlySpan{char}, float)"/> and the <see cref="ToSurface"/> family (scale, font, fallback). Two contexts whose keys
     /// are <see cref="object.Equals(object?)"/> must measure every node identically. The engine keeps a pure subtree's
     /// measure across calls (keyed by node reference and available size) only while the key is equal.
     /// <para>
@@ -88,6 +101,15 @@ public interface IMeasureContext<T> where T : INumber<T>
     /// </para>
     /// </summary>
     object? MeasureKey => null;
+
+    /// <summary>
+    /// True when this context lays out a character-cell grid (a terminal). It selects <see cref="Node.CellForm"/>:
+    /// a node that declares one is replaced by it whole, in measure and arrange alike. The default is false, so every
+    /// existing context arranges as before; Console.Lib's cell context answers true. A context that answers true
+    /// must name that in its <see cref="MeasureKey"/> if it shares one with a pixel context, since a kept measure
+    /// depends on the form chosen.
+    /// </summary>
+    bool IsCellGrid => false;
 }
 
 /// <summary>
@@ -118,7 +140,7 @@ public static class Engine
             // A leaf other than a text editor measures from its content alone, so the room it is offered is not part of
             // its identity: the same text in nested stacks is offered a different room at each level.
             // (Unless it declares a narrow form: which form it takes depends on the room.)
-            var at = node is Node.Leaf { Content: not Content.TextEditor, NarrowForm: null } ? default : available;
+            var at = node is Node.Leaf { Content: not Content.TextEditor, NarrowForm: null, CellForm: null } ? default : available;
             if (MeasureMemo<T>.TryGet(node, at, ctx, out var known, out var key))
             {
                 return known;
@@ -147,7 +169,7 @@ public static class Engine
     }
 
     /// <summary>
-    /// The one place <see cref="Node.NarrowForm"/> is decided, for Measure and Arrange alike: true (and the narrow
+    /// The one place <see cref="Node.CellForm"/> and <see cref="Node.NarrowForm"/> are decided, for Measure and Arrange alike: true (and the narrow
     /// node) when the node's full form, measured with no limit on the width, is wider than <paramref name="width"/>.
     /// Note: the full form is measured on every Measure and Arrange of such a node (cached by the measure memo, so
     /// about twice per pass); fine at today's sizes, worth revisiting if segmented controls grow large.
@@ -156,15 +178,26 @@ public static class Engine
         where T : INumber<T>
     {
         narrow = node;
+
+        // The cell form comes first and replaces the node whole on a cell grid; the form it carries may have its own
+        // NarrowForm, which is then decided on the cell form's width as for any node.
+        var swapped = false;
+        if (node.CellForm is { } cell && ctx.IsCellGrid)
+        {
+            node = cell;
+            narrow = cell;
+            swapped = true;
+        }
+
         if (node.NarrowForm is not { } form)
         {
-            return false;
+            return swapped;
         }
 
         var natural = MeasureBody(node, new Size<T>(T.CreateSaturating(1_000_000), height), ctx).Width;
         if (natural <= width)
         {
-            return false;
+            return swapped;
         }
 
         narrow = form;
@@ -188,7 +221,9 @@ public static class Engine
         available = new Size<T>(NarrowTo(available.Width, node, node.Width, ctx, Axis.Horizontal), NarrowTo(available.Height, node, node.Height, ctx, Axis.Vertical));
 
         // The border is reserved outside the padding, per side, for every node kind (a Dock or Split too: it
-        // fills what is left inside). Arrange insets by the same Extent calls, so the two agree.
+        // fills what is left inside). Arrange insets by the same Extent calls, so the two agree. The measure always
+        // counts the whole border, so a node given the rows for its ring gets one; a cell grid's give-back of a ring its
+        // rect cannot hold (ArrangedBorderInsets) is the arrangement's decision, made on the rect it is given.
         var border = BorderInsets(ctx, node);
         if (border.Any)
         {
@@ -298,7 +333,9 @@ public static class Engine
             node = narrowForm;
         }
 
-        output.Add(new ArrangedNode<T>(node, rect) { Depth = depth });
+        // A border that its rect cannot hold around one cell of content (a cell grid only) gives its room back.
+        var arrangeBorder = ArrangedBorderInsets(ctx, node, rect.Width, rect.Height, out var borderDropped);
+        output.Add(new ArrangedNode<T>(node, rect) { Depth = depth, BorderDropped = borderDropped });
 
         if (node.OnArranged is { } arranged)
         {
@@ -314,7 +351,6 @@ public static class Engine
 
         var arrangePadded = node.Padding != 0f || node.PadDown != 0f;
         var inner = rect;
-        var arrangeBorder = BorderInsets(ctx, node);
         if (arrangeBorder.Any)
         {
             inner = new Rect<T>(inner.X + arrangeBorder.Left, inner.Y + arrangeBorder.Top,
@@ -420,8 +456,33 @@ public static class Engine
         // cover, where the parent is a region the child sits within. The clamp below still uses `inner`
         // either way, which is the combination that keeps a menu under the rightmost button in a bar both
         // below its button and on screen.
+        var placedSide = anchored.Anchor is { } anchorRect
+            ? (anchored.FlipWhenCramped ? Roomier(anchorRect, anchored.Side, size, margin, inner) : anchored.Side)
+            : anchored.Side;
+        // Against an anchor placed above or below it, the child is capped to the room the anchor leaves on that side, so
+        // a tall menu is cut there (its content scrolls or trims) instead of being drawn off the surface or shoved back
+        // over the anchor by the clamp. A child that fits is untouched; with no usable room (under two margins) it keeps its size and the clamp holds it.
+        if (anchored.Anchor is { } capAnchor && placedSide is DockSide.Top or DockSide.Bottom)
+        {
+            var capY = T.CreateTruncating(capAnchor.Y);
+            var capH = T.CreateTruncating(capAnchor.Height);
+            var roomAbove = Max(T.Zero, capY - margin - (inner.Y + margin));
+            var roomBelow = Max(T.Zero, inner.Y + inner.Height - margin - (capY + capH + margin));
+            if (anchored.FlipWhenCramped && size.Height > (placedSide == DockSide.Bottom ? roomBelow : roomAbove)
+                && (placedSide == DockSide.Bottom ? roomAbove > roomBelow : roomBelow > roomAbove))
+            {
+                placedSide = placedSide == DockSide.Bottom ? DockSide.Top : DockSide.Bottom;
+            }
+
+            var sideRoom = placedSide == DockSide.Bottom ? roomBelow : roomAbove;
+            if (sideRoom > two * margin && size.Height > sideRoom)
+            {
+                size = new Size<T>(size.Width, sideRoom);
+            }
+        }
+
         var (x, y) = anchored.Anchor is { } a
-            ? PlaceAgainstAnchor(a, anchored.FlipWhenCramped ? Roomier(a, anchored.Side, size, margin, inner) : anchored.Side,
+            ? PlaceAgainstAnchor(a, placedSide,
                 size, margin, along, across, anchored.CenterAlong)
             : anchored.Side switch
             {
@@ -514,7 +575,9 @@ public static class Engine
         var divider = ToSurfaceOn(ctx, split.DividerThickness, split.Axis);
 
         // FirstExtent is consumer-owned; clamp so the divider + both panes always fit the bounds.
-        var maxFirst = Max(T.Zero, mainAvail - divider);
+        // The second pane keeps its declared minimum while the room allows: the first pane gives way.
+        var secondMin = split.MinSecondExtent > 0f ? ToSurfaceOn(ctx, split.MinSecondExtent, split.Axis) : T.Zero;
+        var maxFirst = Max(T.Zero, mainAvail - divider - secondMin);
         var first = Min(Max(ToSurfaceOn(ctx, split.FirstExtent, split.Axis), T.Zero), maxFirst);
         var second = Max(T.Zero, mainAvail - divider - first);
 
@@ -604,6 +667,89 @@ public static class Engine
         };
     }
 
+    /// <summary>
+    /// The kept state of a scrolled stack, or null (and nothing kept) when the stack cannot use it: a context with no
+    /// <see cref="IMeasureContext{T}.MeasureKey"/>, or a child whose main depends on its siblings (a Star main, a
+    /// collapse threshold, a separator), which takes the ordinary resolve.
+    /// </summary>
+    private static StackKeep<T>? KeepFor<T>(ListScrollController scroll, ImmutableArray<Node> children, Axis axis,
+        IMeasureContext<T> ctx) where T : INumber<T>
+    {
+        var eligible = ctx.MeasureKey is not null;
+        for (var i = 0; eligible && i < children.Length; i++)
+        {
+            var child = children[i];
+            eligible = !child.Separator && child.CollapseThreshold <= 0f && !MainSizing(axis, child, ctx).IsStar;
+        }
+
+        if (!eligible)
+        {
+            scroll.KeptExtents = null;
+            return null;
+        }
+
+        if (scroll.KeptExtents is StackKeep<T> keep)
+        {
+            return keep;
+        }
+
+        keep = new StackKeep<T>();
+        scroll.KeptExtents = keep;
+        return keep;
+    }
+
+    /// <summary>
+    /// Resolves, for one pass, the children whose node is not the one the pass kept: what <see cref="ResolveStackMains"/>
+    /// gives a Fixed or Auto child, or, for the measure pass, what <see cref="MeasureStack"/> takes from it. A child
+    /// with an unchanged node does no measure at all. Only pure subtrees are kept, as the measure memo keeps them.
+    /// </summary>
+    private static void ResolveKept<T>(ImmutableArray<Node> children, Axis axis, Size<T> availSize,
+        IMeasureContext<T> ctx, StackKeep<T>.Pass pass, bool forMeasure = false) where T : INumber<T>
+    {
+        var crossAvail = CrossOf(axis, availSize);
+        for (var i = 0; i < children.Length; i++)
+        {
+            var child = children[i];
+            if (ReferenceEquals(pass.Nodes[i], child))
+            {
+                continue;
+            }
+
+            var sizing = MainSizing(axis, child, ctx);
+            if (forMeasure)
+            {
+                // As MeasureStack takes a child unkept: a Fixed child measured at its extent, an Auto one at the whole
+                // main and again at its clamped main when that differs.
+                Size<T> size;
+                T measureMain;
+                if (sizing.IsFixed)
+                {
+                    size = Measure(child, Compose(axis, Extent(ctx, SizedForm(child, ctx), sizing.Value, axis, ExtentKind.Fixed), crossAvail), ctx);
+                    measureMain = MainOf(axis, size);
+                }
+                else
+                {
+                    var content = Measure(child, availSize, ctx);
+                    measureMain = MainOf(axis, content);
+                    var clamped = Clamp(measureMain, sizing, ctx, axis);
+                    size = clamped == measureMain ? content : Measure(child, Compose(axis, clamped, crossAvail), ctx);
+                }
+
+                pass.MeasureMain[i] = measureMain;
+                pass.MeasureCross[i] = CrossOf(axis, size);
+                pass.Nodes[i] = MeasurePurity.IsPure(child) ? child : null;
+                continue;
+            }
+
+            var main = sizing.IsFixed
+                ? Extent(ctx, SizedForm(child, ctx), sizing.Value, axis, ExtentKind.Fixed)
+                : Clamp(MainOf(axis, Measure(child, availSize, ctx)), sizing, ctx, axis);
+
+            pass.Mains[i] = main;
+            pass.Nodes[i] = MeasurePurity.IsPure(child) ? child : null;
+        }
+    }
+
     private static void ArrangeStack<T>(Node.Stack stack, Rect<T> rect, Rect<T> inner, IMeasureContext<T> ctx,
         ImmutableArray<ArrangedNode<T>>.Builder output, int depth) where T : INumber<T>
     {
@@ -620,8 +766,9 @@ public static class Engine
 
         // From here `rect` is the stack's VIEWPORT: the arranged rect inside its border. The stroke is not
         // scrolled content, so the clip, the scroll extent, the bar column and the rows all stay inside it;
-        // only the padding is counted as scrolled padding. Without a border it is the arranged rect itself.
-        var borderInset = BorderInsets(ctx, stack);
+        // only the padding is counted as scrolled padding. Without a border it is the arranged rect itself, and so
+        // is an axis whose border ArrangeNode gave back (the same call on the same rect).
+        var borderInset = ArrangedBorderInsets(ctx, stack, rect.Width, rect.Height, out _);
         if (borderInset.Any)
         {
             rect = new Rect<T>(rect.X + borderInset.Left, rect.Y + borderInset.Top,
@@ -649,10 +796,14 @@ public static class Engine
         // but an unscrolled stack never does.
         var offsetOnEntry = 0f;
         var reserve = T.Zero;
-        var included = new bool[n];
-        var mains = new T[n];
-        var measured = new Size<T>?[n];
-        int includedCount;
+        // A scrolled stack whose children's mains depend on nothing but themselves keeps those mains on its controller,
+        // so a repeat frame resolves only the children whose node changed (#338). The arrays are the kept ones then.
+        var keep = scroll is null ? null : KeepFor(scroll, children, axis, ctx);
+        var key = keep is null ? null : ctx.MeasureKey;
+        var included = keep is null ? new bool[n] : keep.AllIncluded(n);
+        var mains = keep is null ? new T[n] : [];
+        var measured = keep is null ? new Size<T>?[n] : null;
+        var includedCount = n;
         T crossAvail;
         T rows = T.Zero;
         T padStart = T.Zero;
@@ -669,19 +820,35 @@ public static class Engine
             // the controller's offset: the rect it was given is its viewport, not the room its children get.
             // The room is the larger of the two, so a list shorter than its viewport still hands its Star
             // children the slack, and a longer one is laid out as if the viewport were as tall as it is.
-            var layoutMain = scroll is null
-                ? mainAvail
-                : Max(mainAvail, MainOf(axis, MeasureStack(stack, availSize, ctx)));
+            // The kept path has no Star main, so no layout main is read: only the ordinary resolve needs one.
+            var layoutMain = mainAvail;
+            if (keep is not null)
+            {
+                var pass = reserve > T.Zero ? keep.Second : keep.First;
+                pass.Bind(n, availSize, key!, axis);
+                ResolveKept(children, axis, availSize, ctx, pass);
+                mains = pass.Mains;
+            }
+            else
+            {
+                layoutMain = scroll is null
+                    ? mainAvail
+                    : Max(mainAvail, MainOf(axis, MeasureStack(stack, availSize, ctx)));
+            }
 
             // Collapse loop: resolve every child's main extent, then drop any child whose CollapseThreshold
             // undercuts its resolved extent and re-resolve so the freed space (extent + gap) redistributes.
             // Survivor extents only ever grow when a sibling collapses (Fixed/Auto are space-independent,
             // Star shares grow with the leftover), so no survivor can newly violate; each extra pass removes
             // at least one child, terminating in <= n passes (one, in practice).
-            Array.Fill(included, true);
-            Array.Clear(measured);
-            includedCount = n;
-            while (true)
+            if (keep is null)
+            {
+                Array.Fill(included, true);
+                Array.Clear(measured!);
+                includedCount = n;
+            }
+
+            while (keep is null)
             {
                 includedCount = ApplySeparators(children, included, includedCount);
                 if (includedCount == 0)
@@ -871,15 +1038,15 @@ public static class Engine
                 continue;
             }
 
-            var crossSizing = CrossSizing(axis, children[i]);
+            var crossSizing = CrossSizing(axis, children[i], ctx);
             var cross = crossSizing.Kind switch
             {
-                SizeKind.Fixed => Extent(ctx, children[i], crossSizing.Value, CrossAxis(axis), ExtentKind.Fixed),
+                SizeKind.Fixed => Extent(ctx, SizedForm(children[i], ctx), crossSizing.Value, CrossAxis(axis), ExtentKind.Fixed),
                 SizeKind.Star when !crossSizing.UpToContent => crossAvail,     // stretch to fill cross axis
                 // Auto, and a content-capped Star: its content at the main extent it was given, never more than the
                 // axis holds. Measured at the stack's whole main, a wrapping text asked for fewer lines than it takes.
                 // The resolve already measured it at the whole main; when that is the main it was given, that is the answer.
-                _ => Min(crossAvail, CrossOf(axis, measured[i] is { } known && MainOf(axis, known) == mains[i]
+                _ => Min(crossAvail, CrossOf(axis, measured?[i] is { } known && MainOf(axis, known) == mains[i]
                     ? known
                     : Measure(children[i], Compose(axis, mains[i], crossAvail), ctx))),
             };
@@ -998,7 +1165,7 @@ public static class Engine
                 continue;
             }
 
-            var sizing = MainSizing(axis, children[i]);
+            var sizing = MainSizing(axis, children[i], ctx);
             if (sizing.IsStar && sizing.UpToContent)
             {
                 // Its cap is what an Auto child here would get: the measure, Min/Max clamps included.
@@ -1024,7 +1191,7 @@ public static class Engine
             T size;
             if (sizing.IsFixed)
             {
-                size = Extent(ctx, children[i], sizing.Value, axis, ExtentKind.Fixed);
+                size = Extent(ctx, SizedForm(children[i], ctx), sizing.Value, axis, ExtentKind.Fixed);
             }
             else
             {
@@ -1056,7 +1223,7 @@ public static class Engine
             var plainFloors = T.Zero;
             foreach (var i in starIndices)
             {
-                var min = MainSizing(axis, children[i]).Min;
+                var min = MainSizing(axis, children[i], ctx).Min;
                 if (min > 0f)
                 {
                     plainFloors += ToSurfaceOn(ctx, min, axis);
@@ -1091,7 +1258,7 @@ public static class Engine
         var floors = new T[count];
         for (var s = 0; s < count; s++)
         {
-            var min = MainSizing(axis, children[indices[s]]).Min;
+            var min = MainSizing(axis, children[indices[s]], ctx).Min;
             // A floor above the content is the content: Min/Max were already applied to the measure.
             floors[s] = min > 0f ? Min(ToSurfaceOn(ctx, min, axis), content[s]) : T.Zero;
         }
@@ -1180,7 +1347,7 @@ public static class Engine
         var anyClamp = false;
         for (var s = 0; s < count; s++)
         {
-            if (MainSizing(axis, children[starIndices[s]]).HasClamp)
+            if (MainSizing(axis, children[starIndices[s]], ctx).HasClamp)
             {
                 anyClamp = true;
                 break;
@@ -1229,7 +1396,7 @@ public static class Engine
             for (var a = 0; a < activeSlots.Count; a++)
             {
                 var s = activeSlots[a];
-                var clamped = Clamp(shares[a], MainSizing(axis, children[starIndices[s]]), ctx, axis);
+                var clamped = Clamp(shares[a], MainSizing(axis, children[starIndices[s]], ctx), ctx, axis);
                 if (clamped != shares[a])
                 {
                     mains[starIndices[s]] = clamped;
@@ -1280,7 +1447,7 @@ public static class Engine
             {
                 var index = starIndices[growing[g]];
                 var grown = mains[index] + shares[g];
-                var held = Clamp(grown, MainSizing(axis, children[index]), ctx, axis);
+                var held = Clamp(grown, MainSizing(axis, children[index], ctx), ctx, axis);
                 remaining -= held - mains[index];
                 mains[index] = held;
                 if (held < grown)
@@ -1420,7 +1587,7 @@ public static class Engine
         void PlaceTrailing(T lineCrossExtent, T crossPos)
         {
             var t = trailing!;
-            var tCrossSizing = CrossSizing(axis, t);
+            var tCrossSizing = CrossSizing(axis, t, ctx);
             var tc = tCrossSizing.IsStar ? Clamp(lineCrossExtent, tCrossSizing, ctx, CrossAxis(axis)) : trailCross;
             var mainOrigin0 = axis == Axis.Horizontal ? inner.X : inner.Y;
             var mainPos = Max(mainOrigin0, mainOrigin0 + mainAvail - trailMain);
@@ -1435,6 +1602,8 @@ public static class Engine
         var lineStart = 0;
         var lineIndex = 0;
         var crossCursor = axis == Axis.Horizontal ? inner.Y : inner.X;
+        var lineBars = wrap.LineBar is null ? null : ImmutableArray.CreateBuilder<Rect<T>>();
+        var lineJoints = wrap.LineBar is { DividerWidth: > 0f } && axis == Axis.Horizontal ? ImmutableArray.CreateBuilder<Rect<T>>() : null;
         // Narrow rule: when the first item does not fit beside the trailing node, line 1 holds only the
         // trailing node and the items start on line 2. (Without a trailing node the first child always
         // takes line 1, however wide it is.)
@@ -1501,10 +1670,12 @@ public static class Engine
                 output[wrapIndex] = output[wrapIndex] with { Truncated = true };
             }
 
+            var barMainStart = T.Zero;
+            var barMainEnd = T.Zero;
             for (var i = lineStart; i < lineEnd; i++)
             {
                 // A Star cross stretches to the line's extent; everything else keeps its natural cross.
-                var crossSizing = CrossSizing(axis, children[i]);
+                var crossSizing = CrossSizing(axis, children[i], ctx);
                 var cross = crossSizing.IsStar ? Clamp(lineCross, crossSizing, ctx, CrossAxis(axis)) : childCrosses[i];
                 var child = clamped[i] ?? children[i];
                 var childMain = childMains[i];
@@ -1520,6 +1691,16 @@ public static class Engine
                     ? new Rect<T>(mainCursor, crossCursor, childMain, cross)
                     : new Rect<T>(crossCursor, mainCursor, cross, childMain);
                 ArrangeNode(child, childRect, ctx, output, depth);
+                if (i == lineStart)
+                {
+                    barMainStart = mainCursor;
+                }
+                else
+                {
+                    lineJoints?.Add(new Rect<T>(barMainEnd, crossCursor, T.Zero, lineCross));
+                }
+
+                barMainEnd = mainCursor + childMain;
                 mainCursor += childMains[i] + gap;
                 if (i + 1 < lineEnd)
                 {
@@ -1532,6 +1713,9 @@ public static class Engine
                 PlaceTrailing(lineCross, crossCursor);
             }
 
+            lineBars?.Add(axis == Axis.Horizontal
+                ? new Rect<T>(barMainStart, crossCursor, barMainEnd - barMainStart, lineCross)
+                : new Rect<T>(crossCursor, barMainStart, lineCross, barMainEnd - barMainStart));
             crossCursor += lineCross + lineGap;
             lineStart = lineEnd;
             lineIndex++;
@@ -1543,6 +1727,15 @@ public static class Engine
             {
                 break;
             }
+        }
+
+        if (lineBars is { Count: > 0 })
+        {
+            output[wrapIndex] = output[wrapIndex] with
+            {
+                Lines = new WrapLines<T>(lineBars.ToImmutable(),
+                    lineJoints is { Count: > 0 } ? lineJoints.ToImmutable() : default),
+            };
         }
     }
 
@@ -1556,10 +1749,10 @@ public static class Engine
         IMeasureContext<T> ctx) where T : INumber<T>
     {
         var value = text.Value.TrimEnd();
-        var oldText = ctx.MeasureText((text.WidthSample ?? text.Value).AsSpan(), text.FontSize);
+        var oldText = ctx.MeasureText((text.WidthSample ?? text.Value).AsSpan(), text.FontSize, text.Face, text.Weight);
         var overhead = oldMain - MainOf(axis, oldText);
         string Cut(int len) => string.Concat(value.AsSpan(0, len), "…");
-        T MainFor(int len) => MainOf(axis, ctx.MeasureText(Cut(len).AsSpan(), text.FontSize)) + overhead;
+        T MainFor(int len) => MainOf(axis, ctx.MeasureText(Cut(len).AsSpan(), text.FontSize, text.Face, text.Weight)) + overhead;
 
         var kept = TextFit.LongestFit(value.Length, len => MainFor(len) <= room);
         return (Cut(kept), MainFor(kept));
@@ -1570,12 +1763,15 @@ public static class Engine
     private static Size<T> MeasureContent<T>(Content content, IMeasureContext<T> ctx) where T : INumber<T>
         => content switch
         {
-            Content.Text text => ctx.MeasureText((text.WidthSample ?? text.Value).AsSpan(), text.FontSize),
+            Content.Text text => ctx.MeasureText((text.WidthSample ?? text.Value).AsSpan(), text.FontSize, text.Face, text.Weight),
             Content.Box box => new Size<T>(ctx.ToSurfaceX(box.Width), ctx.ToSurfaceY(box.Height)),
             // Square in DESIGN units, so it converts per axis like a Box rather than measuring as text --
             // an icon has no glyph metrics to ask about, and on a cell surface a per-axis conversion is what
             // turns one design square into the cell it actually occupies.
-            Content.Icon icon => new Size<T>(ctx.ToSurfaceX(icon.Size), ctx.ToSurfaceY(icon.Size)),
+            // On a cell grid a pictogram paints in one cell row (ExtentFacts counts it as one line), so its height never exceeds one row:
+            // under a 1 x 1 unit context (Console.Lib's CellAuthored) a 12-unit icon would otherwise be a 12-row square (#386).
+            Content.Icon icon => new Size<T>(ctx.ToSurfaceX(icon.Size), ctx.IsCellGrid ? T.Min(ctx.ToSurfaceY(icon.Size), T.One) : ctx.ToSurfaceY(icon.Size)),
+            Content.Image image => new Size<T>(ctx.ToSurfaceX(image.Source.Width), ctx.ToSurfaceY(image.Source.Height)),
             Content.TextInput field => MeasureTextInput(field, ctx),
             // Zero-width intrinsic: a slider has no content to size itself from, unlike Box/Icon, which is
             // exactly why Builder.Slider sets Star width rather than leaving the node-level Auto default.
@@ -1639,13 +1835,16 @@ public static class Engine
         var width = node.Width.IsFixed ? Extent(ctx, node, node.Width.Value, Axis.Horizontal, ExtentKind.Fixed) : available.Width;
         var wrapWidth = float.CreateChecked(width - insetX);
 
-        var text = state.Text.Length > 0 ? state.Text : state.Placeholder;
         var lines = 1;
         if (lineHeight > 0f)
         {
-            lines = new TextEditorLayout(text, wrapWidth,
-                span => float.CreateChecked(ctx.MeasureText(span, fontSize).Width), lineHeight)
-                .VisibleLines(state.MinLines, state.MaxLines);
+            // The buffer itself, not its string: a large document is laid out lazily, so a box bounded by MaxLines wraps at
+            // most that many lines here, whatever the document's length.
+            TextMeasure measure = span => float.CreateChecked(ctx.MeasureText(span, fontSize).Width);
+            var layout = state.Buffer.Length > 0
+                ? new TextEditorLayout(state.Buffer, wrapWidth, measure, lineHeight)
+                : new TextEditorLayout(state.Placeholder, wrapWidth, measure, lineHeight);
+            lines = layout.VisibleLines(state.MinLines, state.MaxLines);
         }
 
         // Whole pixels tall, rounded up, so the paint's text area (the box less its integer paddings) holds every
@@ -1669,6 +1868,22 @@ public static class Engine
         // 2026-10-28). Collapse thresholds are left out: a collapsed sibling only widens the others.
         // Each child is measured once where it can be: the resolve measures Auto and content-capped children at the whole
         // main (to learn their main), and that measure is kept; a child given exactly that main needs no second one.
+        if (stack.Scroll is { } scroll && KeepFor(scroll, stack.Children, axis, ctx) is { } keep)
+        {
+            // A scrolled stack of self-contained rows keeps what each contributes, so a parent that measures it every
+            // frame asks about the rows whose node changed only (#338).
+            var pass = keep.Measure;
+            pass.Bind(n, available, ctx.MeasureKey!, axis, measuring: true);
+            ResolveKept(stack.Children, axis, available, ctx, pass, forMeasure: true);
+            for (var i = 0; i < n; i++)
+            {
+                main += pass.MeasureMain[i];
+                cross = Max(cross, pass.MeasureCross[i]);
+            }
+
+            return Compose(axis, main + ToSurfaceOn(ctx, stack.Gap, axis) * T.CreateChecked(Math.Max(0, n - 1)), cross);
+        }
+
         var mains = new T[n];
         var measured = new Size<T>?[n];
         if (n > 0)
@@ -1688,7 +1903,7 @@ public static class Engine
 
             // Star main contributes nothing to the natural size — it only claims leftover at arrange time.
             // A content-capped Star does: its content is the size it asks for while there is room.
-            var mainSizing = MainSizing(axis, child);
+            var mainSizing = MainSizing(axis, child, ctx);
             if (!mainSizing.IsStar || mainSizing.UpToContent)
             {
                 main += MainOf(axis, measured[i] ?? size);
@@ -1876,13 +2091,13 @@ public static class Engine
         IMeasureContext<T> ctx) where T : INumber<T>
     {
         var measured = Measure(child, available, ctx);
-        var mainSizing = MainSizing(axis, child);
+        var mainSizing = MainSizing(axis, child, ctx);
         var main = mainSizing.IsFixed
-            ? Extent(ctx, child, mainSizing.Value, axis, ExtentKind.Fixed)
+            ? Extent(ctx, SizedForm(child, ctx), mainSizing.Value, axis, ExtentKind.Fixed)
             : Clamp(MainOf(axis, measured), mainSizing, ctx, axis);
-        var crossSizing = CrossSizing(axis, child);
+        var crossSizing = CrossSizing(axis, child, ctx);
         var cross = crossSizing.IsFixed
-            ? Extent(ctx, child, crossSizing.Value, CrossAxis(axis), ExtentKind.Fixed)
+            ? Extent(ctx, SizedForm(child, ctx), crossSizing.Value, CrossAxis(axis), ExtentKind.Fixed)
             : Clamp(CrossOf(axis, measured), crossSizing, ctx, CrossAxis(axis));
         return (main, cross);
     }
@@ -2096,11 +2311,24 @@ public static class Engine
 
     // --- Axis + geometry helpers ---
 
-    private static Sizing MainSizing(Axis axis, Node node)
-        => axis == Axis.Vertical ? node.Height : node.Width;
+    /// <summary>
+    /// The form a parent reads a child's sizing from: the child's <see cref="Node.CellForm"/> on a cell grid, else the child.
+    /// A parent hands a child its extent before the form is swapped in, so it must read the extent of the form that will be drawn.
+    /// </summary>
+    private static Node SizedForm<T>(Node node, IMeasureContext<T> ctx) where T : INumber<T>
+        => node.CellForm is { } cell && ctx.IsCellGrid ? cell : node;
 
-    private static Sizing CrossSizing(Axis axis, Node node)
-        => axis == Axis.Vertical ? node.Width : node.Height;
+    private static Sizing MainSizing<T>(Axis axis, Node node, IMeasureContext<T> ctx) where T : INumber<T>
+    {
+        node = SizedForm(node, ctx);
+        return axis == Axis.Vertical ? node.Height : node.Width;
+    }
+
+    private static Sizing CrossSizing<T>(Axis axis, Node node, IMeasureContext<T> ctx) where T : INumber<T>
+    {
+        node = SizedForm(node, ctx);
+        return axis == Axis.Vertical ? node.Width : node.Height;
+    }
 
     private static T MainOf<T>(Axis axis, Size<T> size) where T : INumber<T>
         => axis == Axis.Vertical ? size.Height : size.Width;
@@ -2137,6 +2365,41 @@ public static class Engine
             style.Sides.HasFlag(BorderSides.Right) ? x : T.Zero,
             style.Sides.HasFlag(BorderSides.Top) ? y : T.Zero,
             style.Sides.HasFlag(BorderSides.Bottom) ? y : T.Zero);
+    }
+
+    /// <summary>
+    /// The border insets a node is arranged with in a rect <paramref name="width"/> by <paramref name="height"/>
+    /// surface units. On a character-cell grid (<see cref="IMeasureContext{T}.IsCellGrid"/>) an axis whose extent
+    /// cannot hold the border's lines around one cell of content gives that room back to the children: a one-row
+    /// <see cref="Builder.Button(string, ButtonKind, Action, UiTheme, IconKind?, bool, string?, string?, HitResult?, float?, bool)"/> reserved its only row for the ring and arranged its label in none (#358).
+    /// <paramref name="dropped"/> is then true, and a painter draws no border for the node
+    /// (<see cref="ArrangedNode{T}.BorderDropped"/>), the outcome Console.Lib's rule gives a bordered leaf. The other
+    /// axis keeps its reservation, so a label keeps the room either side of it that the measure counted. Anywhere
+    /// else, and for an extent of zero, this is <see cref="BorderInsets{T}"/>.
+    /// </summary>
+    internal static BorderInset<T> ArrangedBorderInsets<T>(IMeasureContext<T> ctx, Node node, T width, T height, out bool dropped)
+        where T : INumber<T>
+    {
+        var inset = BorderInsets(ctx, node);
+        dropped = false;
+        if (!inset.Any || !ctx.IsCellGrid)
+        {
+            return inset;
+        }
+
+        if (inset.Top + inset.Bottom > T.Zero && height >= T.One && height - inset.Top - inset.Bottom < T.One)
+        {
+            inset = inset with { Top = T.Zero, Bottom = T.Zero };
+            dropped = true;
+        }
+
+        if (inset.Left + inset.Right > T.Zero && width >= T.One && width - inset.Left - inset.Right < T.One)
+        {
+            inset = inset with { Left = T.Zero, Right = T.Zero };
+            dropped = true;
+        }
+
+        return inset;
     }
 
     private static Rect<T> Inset<T>(Rect<T> r, T padX, T padY) where T : INumber<T>

@@ -75,6 +75,15 @@ namespace DIR.Lib
             /// damage rect covers it WHEN the node is damaged. Moving the cursor produces no damage by itself, so a host must
             /// repaint when the cursor moves.</summary>
             public Layout.FocusRingStyle? FocusRing { get; init; }
+
+            /// <summary>The node is inside a hover-revealed subtree (<see cref="Layout.Node.RevealsOnRowHover"/>) that is
+            /// hidden this frame, so it paints nothing. Init-only for the same reason as <see cref="Border"/>; a shown
+            /// node leaves it false, so its signature is what it was before reveal existed.</summary>
+            public bool Hidden { get; init; }
+
+            /// <summary>A wrap's per-line bar, or null. Init-only for the same reason as <see cref="Border"/>. The bars lie
+            /// inside <see cref="Bounds"/>, so <see cref="LayoutDamage.DamageRect"/> grows by nothing for them.</summary>
+            public Layout.WrapLineBarStyle? LineBar { get; init; }
         }
 
         /// <summary>
@@ -126,6 +135,9 @@ namespace DIR.Lib
 
             /// <summary>A multi-line editor: a field's paint plus its scroll. Last, so no existing value moves.</summary>
             TextEditor,
+
+            /// <summary>A picture: its fit and its source's identity. Last, so no existing value moves.</summary>
+            Image,
         }
 
         /// <summary>Whether a pointer is inside an arranged rect: top and left inclusive, bottom and
@@ -157,7 +169,10 @@ namespace DIR.Lib
 
             var background = n.PressedBackground is { } pressed && !n.IsDisabled
                     && Contains(bounds, pointer) && Contains(bounds, pressOrigin) ? pressed
-                : n.HoverBackground is { } hover && !n.IsDisabled && Contains(bounds, pointer) ? hover
+                // The signature holds no cursor: whether the cursor is on the node (FocusHoverBackground, FocusBackground)
+                // is resolved by the painter, and a cursor move needs a host repaint, as the FocusRing doc says. Hover alone
+                // is signed as HoverBackground ?? FocusHoverBackground, so entering and leaving still changes the signature.
+                : (n.HoverBackground ?? n.FocusHoverBackground) is { } hover && !n.IsDisabled && Contains(bounds, pointer) ? hover
                 : n.Background;
 
             var signature = n is Layout.Node.Leaf { Content: { } content }
@@ -171,7 +186,7 @@ namespace DIR.Lib
                 signature = signature with { Caret = 1 };
             }
 
-            if (n.BorderStyle is { } border)
+            if (n.BorderStyle is { } border && !node.BorderDropped)
             {
                 signature = signature with { Border = border };
             }
@@ -179,6 +194,11 @@ namespace DIR.Lib
             if (n.FocusRing is { } ring)
             {
                 signature = signature with { FocusRing = ring };
+            }
+
+            if (n is Layout.Node.Wrap { LineBar: { } lineBar })
+            {
+                signature = signature with { LineBar = lineBar };
             }
 
             return n.ShadowStyle is { } shadow ? signature with { Shadow = shadow } : signature;
@@ -192,10 +212,15 @@ namespace DIR.Lib
                     // The alignments and the trim decide WHERE the run lands and how much of it
                     // survives, so two otherwise-identical runs can paint differently. WidthSample is
                     // in Aux because it changes the measured box, hence where a centred run sits.
-                    ((int)t.HAlign << 8) | ((int)t.VAlign << 4) | (int)t.Trim, 0, 0),
+                    ((int)t.Weight << 16) | ((int)t.Face << 12) | ((int)t.HAlign << 8) | ((int)t.VAlign << 4) | (int)t.Trim, 0, 0),
 
                 Layout.Content.Box b => new PaintSignature(bounds, background, cornerRadius,
                     ContentShape.Box, null, null, b.Width, b.Color, (int)b.Height, 0, 0),
+
+                // The source is a reference, compared by identity through its hash code: a new source is a new picture.
+                Layout.Content.Image im => new PaintSignature(bounds, background, cornerRadius,
+                    ContentShape.Image, null, null, (int)im.Fit, default,
+                    System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(im.Source), 0, 0),
 
                 Layout.Content.Icon i => new PaintSignature(bounds, background, cornerRadius,
                     ContentShape.Icon, null, null, i.Size, i.Color, (int)i.Kind, 0, 0),
@@ -263,6 +288,8 @@ namespace DIR.Lib
         {
             var signatures = new HashSet<PaintSignature>(frame.Count);
             var scopes = new Stack<(int Depth, Rect<float> Bounds)>();
+            var rows = new Stack<(int Depth, Rect<float> Bounds, bool Selected)>();
+            var hiddenDepth = -1;
             for (var i = 0; i < frame.Count; i++)
             {
                 var node = frame[i];
@@ -271,12 +298,36 @@ namespace DIR.Lib
                     scopes.Pop();
                 }
 
+                while (rows.Count > 0 && rows.Peek().Depth >= node.Depth)
+                {
+                    rows.Pop();
+                }
+
+                if (hiddenDepth >= 0 && node.Depth <= hiddenDepth)
+                {
+                    hiddenDepth = -1;
+                }
+
+                // A hover-revealed node answers to its nearest enclosing row, as the painter resolves it.
+                if (hiddenDepth < 0 && node.Node.RevealsOnRowHover
+                    && !(rows.Count > 0 ? rows.Peek().Selected || Contains(rows.Peek().Bounds, pointer) : Contains(node.Bounds, pointer)))
+                {
+                    hiddenDepth = node.Depth;
+                }
+
+                var hidden = hiddenDepth >= 0;
+                if (!hidden && (node.Node.Hit is not null || node.Node.HoverBackground is not null || node.Node.FocusHoverBackground is not null || node.Node.IsSelected || node.Node.IsHoverRow))
+                {
+                    rows.Push((node.Depth, node.Bounds, node.Node.IsSelected));
+                }
+
                 if (node.Node.Hit is not null)
                 {
                     scopes.Push((node.Depth, node.Bounds));
                 }
 
-                signatures.Add(Signature(node, pointer, press, scopes.Count > 0 ? scopes.Peek().Bounds : node.Bounds));
+                var signed = Signature(node, pointer, press, scopes.Count > 0 ? scopes.Peek().Bounds : node.Bounds);
+                signatures.Add(hidden ? signed with { Hidden = true } : signed);
             }
 
             return signatures;

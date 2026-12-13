@@ -36,6 +36,76 @@ public sealed record MarkdownStyle
 
     /// <summary>Opens a link's target; null leaves links as coloured text with nothing to click.</summary>
     public Action<string>? OnLink { get; init; }
+
+    /// <summary>
+    /// When set, each fenced code block gets a Copy button at its top right, inside the block, shown only while the
+    /// pointer is inside the block; pressing it calls this with the fenced text exactly (lines joined with
+    /// <c>\n</c>, no fence lines, no language tag). Null (the default) draws no button and reserves no room.
+    /// With a button the block keeps a fixed right reserve of <see cref="CopyReserve"/> units, so a long line is cut
+    /// before it, never under the button, and showing or hiding the button moves nothing. A cell grid keeps no reserve
+    /// (its cell form takes no column), so a block's lines are as wide as with a null OnCopy; cells draw no marker yet.
+    /// </summary>
+    public Action<string>? OnCopy { get; init; }
+
+    /// <summary>The Copy button's height, and its width until "Copied" needs more, in design units.</summary>
+    internal const float CopyButtonSize = 24f;
+
+    /// <summary>How long the "Copied" confirmation shows in the icon's place after a press, on the motion clock.</summary>
+    public static readonly int CopiedMilliseconds = 1500;
+
+    /// <summary>The "Copied" word's size: a little under the code's.</summary>
+    internal float CopiedFontSize => FontSize * 0.85f;
+
+    /// <summary>
+    /// The Copy button's width, in design units: the wider of the icon's square and "Copied" with a margin either side, so
+    /// the button is as wide from the first frame and showing the confirmation moves nothing.
+    /// </summary>
+    public float CopyButtonWidth => MathF.Max(CopyButtonSize, CopiedFontSize * 6f * 0.62f + FontSize * 0.8f);
+
+    /// <summary>The room a code block keeps on the right for the Copy button: its width plus a gap.</summary>
+    public float CopyReserve => CopyButtonWidth + FontSize * 0.4f;
+
+    /// <summary>
+    /// The "Copied" ink: <see cref="Text"/>, moved toward black or white until it reaches 4.5:1 on <see cref="CodeBackground"/>
+    /// and on <see cref="CopyHoverFill"/> (the button is hovered when it is pressed).
+    /// </summary>
+    public RGBAColor32 CopiedInk
+    {
+        get
+        {
+            var hover = CopyHoverFill;
+            bool Ok(RGBAColor32 c) => RGBAColor32.ContrastRatio(c, CodeBackground) >= 4.5f && RGBAColor32.ContrastRatio(c, hover) >= 4.5f;
+            var ink = Text;
+            if (Ok(ink)) return ink;
+            var pole = RGBAColor32.ContrastRatio(RGBAColor32.Black, hover) >= RGBAColor32.ContrastRatio(RGBAColor32.White, hover)
+                ? RGBAColor32.Black : RGBAColor32.White;
+            for (var i = 1; i <= 10 && !Ok(ink); i++) ink = RGBAColor32.Mix(Text, pole, i / 10f);
+            return ink;
+        }
+    }
+
+    /// <summary>The Copy button's fill while hovered: <see cref="CodeBackground"/> moved toward <see cref="Text"/>.</summary>
+    public RGBAColor32 CopyHoverFill => RGBAColor32.Mix(CodeBackground, Text, 0.18f);
+
+    /// <summary>
+    /// The Copy icon's ink: <see cref="Muted"/>, moved in tenths toward <see cref="Text"/> (then black or white) until it
+    /// reaches 3:1 on <see cref="CodeBackground"/> and on <see cref="CopyHoverFill"/>.
+    /// </summary>
+    public RGBAColor32 CopyInk
+    {
+        get
+        {
+            var hover = CopyHoverFill;
+            bool Ok(RGBAColor32 c) => RGBAColor32.ContrastRatio(c, CodeBackground) >= 3f && RGBAColor32.ContrastRatio(c, hover) >= 3f;
+            var ink = Muted;
+            for (var i = 1; i <= 10 && !Ok(ink); i++) ink = RGBAColor32.Mix(Muted, Text, i / 10f);
+            if (Ok(ink)) return ink;
+            var pole = RGBAColor32.ContrastRatio(RGBAColor32.Black, hover) >= RGBAColor32.ContrastRatio(RGBAColor32.White, hover)
+                ? RGBAColor32.Black : RGBAColor32.White;
+            for (var i = 1; i <= 10 && !Ok(ink); i++) ink = RGBAColor32.Mix(Text, pole, i / 10f);
+            return ink;
+        }
+    }
 }
 
 public static partial class Builder
@@ -89,7 +159,7 @@ public static partial class Builder
     {
         MdHeading h => Paragraph(h.Content, style, style.FontSize * (h.Level switch { 1 => 1.45f, 2 => 1.25f, 3 => 1.1f, _ => 1f }), style.Strong),
         MdParagraph p => Paragraph(p.Content, style, style.FontSize, style.Text),
-        MdCodeFence code => VStack([.. MarkdownCodeLines(code.Lines, style)]).Pad(style.FontSize * 0.6f, style.FontSize * 0.35f).Bg(style.CodeBackground),
+        MdCodeFence code => MarkdownCodeBlock(code, style),
         MdMathBlock math => Text(math.Unicode, style.FontSize, style.Code),
         MdList list => MarkdownList(list, style),
         MdTable table => MarkdownTable(table, style),
@@ -97,11 +167,40 @@ public static partial class Builder
         _ => Text(block.ToString() ?? "", style.FontSize, style.Text),
     };
 
+    private static Node MarkdownCodeBlock(MdCodeFence code, MarkdownStyle style)
+    {
+        var lines = VStack([.. MarkdownCodeLines(code.Lines, style)]);
+        if (style.OnCopy is not { } copy)
+        {
+            return lines.Pad(style.FontSize * 0.6f, style.FontSize * 0.35f).Bg(style.CodeBackground);
+        }
+
+        var text = string.Join("\n", code.Lines);
+        // The hit is keyed by the text, not the parsed block: the window remembers a press by its hit across frames, and a
+        // build parses afresh. Two blocks with identical text share a hit; the window tells them apart by their order in the paint.
+        var button = Icon(IconKind.Copy, 14f, style.CopyInk)
+            .WFixed(style.CopyButtonWidth).HFixed(MarkdownStyle.CopyButtonSize).Radius(4f)
+            .BgHover(style.CopyHoverFill)
+            .Clickable(new HitResult.ButtonHit("markdown-copy:" + text.GetHashCode()), _ => copy(text))
+            .WithTooltip("Copy")
+            // After a press "Copied" takes the icon's place in the same rect for a moment (motion clock, no timer).
+            .ConfirmPress(new Content.Text("Copied", style.CopiedFontSize) { Color = style.CopiedInk, HAlign = TextAlign.Center, VAlign = TextAlign.Center }, MarkdownStyle.CopiedMilliseconds)
+            .RevealOnRowHover()
+            // A terminal draws no marker for now; Console.Lib decides ([copy] or none) in its own flight.
+            .OrInCells(Spacer());
+        // The reserve is a fixed column the lines never enter; the button sits at its top.
+        // On a cell grid the button is a Spacer and the reserve takes no column either: the cell form carries its own
+        // WFixed(0), since a parent reads the cell form's Width, not the pixel form's.
+        var reserve = VStack(button).WFixed(style.CopyReserve).OrInCells(Spacer().WFixed(0));
+        return HStack(lines.WStar(), reserve).HAuto().HoverRow()
+            .Pad(style.FontSize * 0.6f, style.FontSize * 0.35f).Bg(style.CodeBackground);
+    }
+
     private static IEnumerable<Node> MarkdownCodeLines(IReadOnlyList<string> lines, MarkdownStyle style)
     {
         foreach (var line in lines)
         {
-            yield return Text(line.Length == 0 ? " " : line, style.FontSize, style.Code);
+            yield return Text(line.Length == 0 ? " " : line, style.FontSize, style.Code).Mono();
         }
     }
 
@@ -225,6 +324,10 @@ public static partial class Builder
     private static Node MarkdownPart(MarkdownRun run, float size, MarkdownStyle style)
     {
         var node = Text(run.Text, size, run.Color).WAuto();
+        if (run.Mono)
+        {
+            node = node.Mono();
+        }
         return run.Url is { } url && style.OnLink is { } open
             ? node.Clickable(new HitResult.LinkHit(url), _ => open(url))
             : node;
@@ -241,7 +344,7 @@ public static partial class Builder
                     runs.Add(new MarkdownRun(literal.Text, color, url));
                     break;
                 case MdCodeInline code:
-                    runs.Add(new MarkdownRun(code.Content, style.Code, url));
+                    runs.Add(new MarkdownRun(code.Content, style.Code, url) { Mono = true });
                     break;
                 case MdMathInline math:
                     runs.Add(new MarkdownRun(math.Unicode, style.Code, url));
@@ -274,5 +377,8 @@ public static partial class Builder
     private sealed record MarkdownRun(string Text, RGBAColor32 Color, string? Url)
     {
         public bool HardBreak { get; init; }
+
+        // Inline code is drawn in the monospace face; ordinary text and math stay in the UI face.
+        public bool Mono { get; init; }
     }
 }
