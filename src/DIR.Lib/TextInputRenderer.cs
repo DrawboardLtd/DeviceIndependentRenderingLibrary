@@ -292,13 +292,24 @@ public static class TextInputRenderer
         // TextInputState.ScrollOffsetPx) because several fields are on screen at once and the offset has to
         // survive between frames.
         //
-        // Maintained only while focused: an unfocused field has no caret to chase, and asking every field
-        // on screen to measure its whole value once a frame just to discover that it fits is a cost paid
-        // by the fields that never needed this.
+        // Maintained only while focused: an unfocused field has no caret to chase. It still has to know
+        // whether its value (or its placeholder) fits, or a long one is drawn over whatever is beside the
+        // field (#421). Asking every field on screen to measure that once a frame is a cost paid by the
+        // fields that never needed it, so the answer is kept on the field until its text, face or size moves.
         var overflows = false;
+        string? idleCutText = null;
         if (!state.IsActive || textW <= 0)
         {
             state.ScrollOffsetPx = 0f;
+            overflows = displayText.Length > 0 && textW <= 0;
+            if (displayText.Length > 0 && textW > 0 && IdleWidth() is { Cut: { } cut })
+            {
+                // Never cut silently: the value ends in an ellipsis and the whole of it is the field's hover text.
+                // A masked field's value is bullets, so it has nothing to give on hover.
+                overflows = true;
+                idleCutText = state.IsMasked ? null : displayText;
+                displayText = cut;
+            }
         }
         else
         {
@@ -329,16 +340,19 @@ public static class TextInputRenderer
             }
         }
 
+        state.IdleCutText = idleCutText;
         var scroll = (int)MathF.Round(state.ScrollOffsetPx);
 
         // Clipped only while the value does not fit, so a field that fitted before draws byte-identically.
-        // It is not optional once it does not fit: the run starts LEFT of the text box and DrawText draws
-        // from wherever it is told without stopping, so an unclipped scrolled field paints over its own
-        // border and out across whatever sits beside it.
+        // It is not optional once it does not fit: DrawText draws from wherever it is told without stopping
+        // (left of the text box in a scrolled field), so an unclipped one paints over its own border and out
+        // across whatever sits beside it.
         var clipped = overflows;
         if (clipped)
         {
-            renderer.PushClip(new RectInt(new PointInt(textX + textW, y + height), new PointInt(textX, y)));
+            // A field with no room (textW <= 0) clips to nothing, on purpose: it shows no text, selection or caret, rather
+            // than painting over what is beside it.
+            renderer.PushClip(new RectInt(new PointInt(textX + Math.Max(textW, 0), y + height), new PointInt(textX, y)));
         }
 
         // Selection highlight, painted BEFORE the glyphs. Painted after them it is a fill OVER the run,
@@ -393,6 +407,31 @@ public static class TextInputRenderer
             ? fallback.Measure(renderer, visibleText[..chars], fontSize).Width
             : renderer.MeasureText(visibleText[..chars].AsSpan(), fontFamily, fontSize).Width;
 
+        // What an unfocused field shows: its width, and when that does not fit the room the longest prefix that does,
+        // ending in an ellipsis. Measured when the text, face, size or room changed and read back otherwise.
+        (float Width, string? Cut) IdleWidth()
+        {
+            if (state.IdleWidth is { } kept && kept.Text == displayText && kept.FontFamily == fontFamily && kept.FontSize == fontSize
+                && ReferenceEquals(kept.Fallback, fallback) && kept.TextW == textW)
+            {
+                return (kept.Width, kept.Cut);
+            }
+
+            float Measure(string t) => fallback is not null
+                ? fallback.Measure(renderer, t, fontSize).Width
+                : renderer.MeasureText(t.AsSpan(), fontFamily, fontSize).Width;
+
+            var width = Measure(displayText);
+            string? cutText = null;
+            if (width > textW)
+            {
+                // The one trim every text cut uses (TextFit), so this field cannot cut at a different length.
+                cutText = TextFit.TrimToWidth(renderer, displayText, fontFamily, fallback, fontSize, textW, TextTrim.End);
+            }
+            state.IdleWidth = (displayText, fontFamily, fontSize, fallback, textW, width, cutText);
+            return (width, cutText);
+        }
+
         // Where boundary `chars` lands ON SCREEN: the measurement above, moved by the scroll the paint
         // applied. Everything positional goes through here -- selection, preedit underline, caret -- so
         // there is one place the offset is subtracted and nothing can be drawn in the unscrolled frame.
@@ -400,9 +439,8 @@ public static class TextInputRenderer
 
         if (!state.IsActive)
         {
-            // Unreachable today, since only a focused field scrolls and only a scrolled one clips. Paired
-            // anyway: a push and a pop belong to each other, and an unbalanced stack does not fail here --
-            // it clips everything drawn after this field, which reads as the NEXT widget being broken.
+            // A push and a pop belong to each other, and an unbalanced stack does not fail here -- it clips
+            // everything drawn after this field, which reads as the NEXT widget being broken.
             if (clipped)
             {
                 renderer.PopClip();

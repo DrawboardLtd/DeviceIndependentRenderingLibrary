@@ -318,8 +318,11 @@ namespace DIR.Lib
         /// <summary>
         /// Optional emoji/symbol fallback font for glyphs the primary <see cref="FontPath"/> lacks (colour
         /// emoji, weather/planet symbols). Null = none (callers fall back to <see cref="FontPath"/>). Owned and
-        /// propagated exactly like <see cref="FontPath"/>. DIR.Lib's own helpers do not consume it -- it rides
-        /// here so a consumer's widgets share one owner for the whole per-window font set.
+        /// propagated exactly like <see cref="FontPath"/>. DIR.Lib consumes it: <c>DrawText</c> draws the supplementary-plane
+        /// codepoints of a run in this face, and the measure context, the ellipsis cut, the hover underline and the
+        /// width helpers (<see cref="MeasureButtonWidth"/>, <see cref="FitFontSize(ReadOnlySpan{char}, float, float, float)"/>,
+        /// the tab titles, the menu) measure them in it too, so a label is as wide as it draws (#424). A run an
+        /// <see cref="FontFallback"/> has to split by coverage is split by that instead.
         /// </summary>
         public virtual string? EmojiFontPath { get => Ui.EmojiFontPath; set => Ui.EmojiFontPath = value; }
 
@@ -861,9 +864,14 @@ namespace DIR.Lib
             // separately by whatever happens to enclose it. The geometry travels with the hit so a click can
             // be resolved to a character without anyone re-deriving where the text began -- see
             // TextInputGeometry.
-            RegisterClickable(x, y, width, height,
+            // An unfocused field that ended its value in an ellipsis gives the whole of it as hover text.
+            RegisterClickable(new ClickableRegion(x, y, width, height,
                 new HitResult.TextInputHit(state, new TextInputGeometry(x, fontPath, fontSize, leadingRoom)),
-                cursor: CursorKind.Text, focusOnOpen: focusOnOpen);
+                null, CursorKind.Text)
+            {
+                FocusOnOpen = focusOnOpen,
+                Tooltip = state.IdleCutText,
+            });
         }
 
         /// <summary>
@@ -1093,11 +1101,25 @@ namespace DIR.Lib
         }
 
         /// <summary>
-        /// Measures text width for button sizing.
+        /// The width <see cref="DrawText(ReadOnlySpan{char}, string, float, float, float, float, float, RGBAColor32, TextAlign, TextAlign)"/>
+        /// gives a run that holds an emoji where this widget declares an <see cref="EmojiFontPath"/>: the text face and
+        /// the emoji face summed run by run (<c>EmojiRuns</c>, #424). Any other run is measured in <paramref name="fontPath"/>
+        /// alone, as these helpers always did (a run the resolver has to split by coverage is not measured here).
+        /// </summary>
+        internal float MeasureWithEmoji(ReadOnlySpan<char> text, string fontPath, float fontSize)
+            => EmojiFontPath is { } emoji && EmojiRuns.Applies(emoji, fontPath, text)
+                && (FontFallback is null || FontFallback.PrimaryCoversAll(text))
+                ? EmojiRuns.Measure(Renderer, text, fontPath, emoji, fontSize)
+                : Renderer.MeasureText(text, fontPath, fontSize).Width;
+
+        /// <summary>
+        /// Measures text width for button sizing: in <paramref name="fontPath"/> and, where this widget declares an
+        /// <see cref="EmojiFontPath"/>, the emoji face, run by run (see <see cref="MeasureWithEmoji"/>). A run the
+        /// <see cref="FontFallback"/> resolver must split by coverage is measured in <paramref name="fontPath"/> alone.
         /// </summary>
         protected float MeasureButtonWidth(string label, string fontPath, float fontSize, float padding)
         {
-            return Renderer.MeasureText(label.AsSpan(), fontPath, fontSize).Width + padding * 2f;
+            return MeasureWithEmoji(label.AsSpan(), fontPath, fontSize) + padding * 2f;
         }
 
         /// <summary>
@@ -1129,7 +1151,7 @@ namespace DIR.Lib
                     continue;
                 }
 
-                var measured = Renderer.MeasureText(value.AsSpan(), fontPath, fontSize).Width + horizontalPadding * 2f;
+                var measured = MeasureWithEmoji(value.AsSpan(), fontPath, fontSize) + horizontalPadding * 2f;
                 if (measured > width)
                 {
                     width = measured;
@@ -1171,7 +1193,7 @@ namespace DIR.Lib
         /// </summary>
         protected float FitFontSize(ReadOnlySpan<char> text, string fontPath, float preferred, float maxWidth,
             float minFontSize = TextFit.DefaultMinFontSize)
-            => TextFit.ShrinkToWidth(Renderer, text, fontPath, FontFallback, preferred, maxWidth, minFontSize);
+            => TextFit.ShrinkToWidth(Renderer, text, fontPath, FontFallback, EmojiFontPath, preferred, maxWidth, minFontSize);
 
         /// <inheritdoc/>
         /// <remarks>Empty on a frame this widget did not draw, so Tab never reaches a field that is not on
@@ -1963,6 +1985,9 @@ namespace DIR.Lib
                             // fallback chain is built around the regular face, as the measure already assumed.
                             var runPath = ctx.ResolveFontPath(text.Face, text.Weight);
                             var runFallback = ReferenceEquals(runPath, fp) ? ctx.Fallback : null;
+                            // ONE emoji face for the fit, the draw and the underline: the one the context measured
+                            // with, else the widget's own (a context built by hand without one still draws its emoji).
+                            var runEmoji = ctx.StatedEmojiFontPath ?? EmojiFontPath;
                             //
                             // A rect 0 or less wide is no room, not "unconstrained" (TextFit.ForLayoutRect, #345):
                             // under End, Start, Middle and Shrink nothing is drawn, and a cut that is only an
@@ -1970,7 +1995,7 @@ namespace DIR.Lib
                             // neighbour. None still overhangs, a single character is drawn whole, and Shrink at
                             // a positive width stops at its floor.
                             var (fitted, fontSize) = TextFit.ForLayoutRect(
-                                Renderer, text.Value, runPath, runFallback,
+                                Renderer, text.Value, runPath, runFallback, runEmoji,
                                 text.FontSize * ctx.FontScale, bounds.Width, text.Trim,
                                 zeroIsNoRoom: node.Width.UpToContent);
                             var value = fitted ?? "";
@@ -1994,14 +2019,14 @@ namespace DIR.Lib
                             }
                             else if (links.Count > 0 || text.Selectable)
                             {
-                                DrawSelectableText(value, runPath, runFallback,
+                                DrawSelectableText(value, runPath, runFallback, runEmoji,
                                     bounds.X, bounds.Y, bounds.Width, bounds.Height,
                                     fontSize, runColor, text.HAlign, text.VAlign,
                                     links.Count > 0 ? links.Peek().Url : null);
                             }
                             else
                             {
-                                DrawText(value.AsSpan(), runPath, runFallback,
+                                DrawText(value.AsSpan(), runPath, runFallback, runEmoji,
                                     bounds.X, bounds.Y, bounds.Width, bounds.Height,
                                     fontSize, runColor, text.HAlign, text.VAlign);
                             }
@@ -2011,7 +2036,13 @@ namespace DIR.Lib
                                 && PointerWithin(hitScopes.Count > 0 ? hitScopes.Peek().Bounds : bounds,
                                     openPopoverDepth >= 0, paintOrder))
                             {
+                                // The runs as drawn: the width from the same split DrawText uses, the height of the text face's line.
                                 var run = Renderer.MeasureText(value.AsSpan(), runPath, fontSize);
+                                if (runEmoji is { } underlineEmoji && EmojiRuns.Applies(underlineEmoji, runPath, value)
+                                    && (runFallback is null || runFallback.PrimaryCoversAll(value)))
+                                {
+                                    run = (EmojiRuns.Measure(Renderer, value, runPath, underlineEmoji, fontSize), run.Height);
+                                }
                                 var runW = MathF.Min(run.Width, bounds.Width);
                                 var runX = text.HAlign switch
                                 {
@@ -2429,14 +2460,14 @@ namespace DIR.Lib
 
         protected void DrawText(ReadOnlySpan<char> text, string fontPath, float x, float y, float w, float h,
             float fontSize, RGBAColor32 color, TextAlign horizAlign = TextAlign.Near, TextAlign vertAlign = TextAlign.Center)
-            => DrawText(text, fontPath, FontFallback, x, y, w, h, fontSize, color, horizAlign, vertAlign);
+            => DrawText(text, fontPath, FontFallback, EmojiFontPath, x, y, w, h, fontSize, color, horizAlign, vertAlign);
 
         /// <summary>
         /// <see cref="DrawText(ReadOnlySpan{char}, string, float, float, float, float, float, RGBAColor32, TextAlign, TextAlign)"/>
-        /// with an explicit fallback resolver, so a layout paint can draw with exactly the resolver its
+        /// with an explicit fallback resolver and emoji face, so a layout paint can draw with exactly the faces its
         /// measure used rather than with whatever the widget currently has set.
         /// </summary>
-        private void DrawText(ReadOnlySpan<char> text, string fontPath, FontFallbackResolver? fallback,
+        private void DrawText(ReadOnlySpan<char> text, string fontPath, FontFallbackResolver? fallback, string? emojiFont,
             float x, float y, float w, float h,
             float fontSize, RGBAColor32 color, TextAlign horizAlign, TextAlign vertAlign)
         {
@@ -2457,11 +2488,9 @@ namespace DIR.Lib
             // is why callers used to have to pass the emoji font AS the font and therefore could never put a
             // glyph and a label in the same string. Superseded by the resolver above when one is set; kept
             // for widgets that declare only an emoji font.
-            if (EmojiFontPath is { Length: > 0 } emojiFont
-                && !string.Equals(emojiFont, fontPath, StringComparison.Ordinal)
-                && ContainsEmoji(text))
+            if (emojiFont is { } emoji && EmojiRuns.Applies(emoji, fontPath, text))
             {
-                DrawMixedEmojiText(text, fontPath, emojiFont, x, y, w, h, fontSize, color, horizAlign, vertAlign);
+                DrawMixedEmojiText(text, fontPath, emoji, x, y, w, h, fontSize, color, horizAlign, vertAlign);
                 return;
             }
 
@@ -2517,25 +2546,6 @@ namespace DIR.Lib
         }
 
         /// <summary>
-        /// Whether <paramref name="text"/> holds a codepoint that needs the emoji font.
-        /// <para>
-        /// <b>Supplementary planes only</b> (U+1F000 and above), deliberately. The BMP symbol blocks are full
-        /// of glyphs the text font already draws well and the app already relies on -- arrows, box drawing,
-        /// stars, check marks -- and routing those to an emoji font would change existing chrome everywhere.
-        /// Every pictograph anyone actually wants a colour glyph for lives in the supplementary planes.
-        /// </para>
-        /// </summary>
-        private static bool ContainsEmoji(ReadOnlySpan<char> text)
-        {
-            // A supplementary codepoint is encoded as a surrogate pair, so a high surrogate is the cheap test.
-            foreach (var c in text)
-            {
-                if (char.IsHighSurrogate(c)) return true;
-            }
-            return false;
-        }
-
-        /// <summary>
         /// Draws <paramref name="text"/> as alternating text/emoji runs, each with its own font, laid out
         /// left to right and aligned as a whole.
         /// <para>
@@ -2548,18 +2558,10 @@ namespace DIR.Lib
             float x, float y, float w, float h, float fontSize, RGBAColor32 color,
             TextAlign horizAlign, TextAlign vertAlign)
         {
-            // Split and measure ONCE: alignment needs the total before anything can be placed, so the widths
-            // are kept rather than recomputed on a second pass over the same runs.
-            var runs = EnumerateRuns(text);
-            var widths = new float[runs.Count];
-            var total = 0f;
-            for (var i = 0; i < runs.Count; i++)
-            {
-                var (run, isEmoji) = runs[i];
-                widths[i] = Renderer.MeasureText(
-                    text.Slice(run.Start, run.Length), isEmoji ? emojiFont : fontPath, fontSize).Width;
-                total += widths[i];
-            }
+            // Alignment needs the total before anything can be placed, so the total comes
+            // from one walk over the runs (EmojiRuns, the same split the layout measure uses) and the second walk
+            // draws them, measuring each run again. Nothing is allocated for the split.
+            var total = EmojiRuns.Measure(Renderer, text, fontPath, emojiFont, fontSize);
 
             var cursor = horizAlign switch
             {
@@ -2568,60 +2570,20 @@ namespace DIR.Lib
                 _ => x,
             };
 
-            for (var i = 0; i < runs.Count; i++)
+            var index = 0;
+            while (EmojiRuns.NextRun(text, ref index, out var start, out var length, out var isEmoji))
             {
-                var (run, isEmoji) = runs[i];
-                Renderer.DrawText(text.Slice(run.Start, run.Length), isEmoji ? emojiFont : fontPath, fontSize, color,
+                var run = text.Slice(start, length);
+                var runFont = isEmoji ? emojiFont : fontPath;
+                var width = Renderer.MeasureText(run, runFont, fontSize).Width;
+                Renderer.DrawText(run, runFont, fontSize, color,
                     new RectInt(
-                        new PointInt((int)(cursor + widths[i]), (int)(y + h)),
+                        new PointInt((int)(cursor + width), (int)(y + h)),
                         new PointInt((int)cursor, (int)y)),
                     TextAlign.Near, vertAlign);
-                cursor += widths[i];
+                cursor += width;
             }
         }
-
-        /// <summary>
-        /// Splits <paramref name="text"/> into maximal runs of "needs the emoji font" / "does not".
-        /// <para>
-        /// A variation selector, a zero-width joiner and a skin-tone modifier all attach to the glyph before
-        /// them, so they stay in the emoji run they belong to -- splitting there would break a ZWJ sequence
-        /// into pieces that render as separate glyphs.
-        /// </para>
-        /// </summary>
-        private static List<(TextRun Run, bool IsEmoji)> EnumerateRuns(ReadOnlySpan<char> text)
-        {
-            var runs = new List<(TextRun, bool)>();
-            var i = 0;
-            while (i < text.Length)
-            {
-                var emoji = IsEmojiAt(text, i, out var len);
-                var start = i;
-                i += len;
-                while (i < text.Length && IsEmojiAt(text, i, out var nextLen) == emoji)
-                {
-                    i += nextLen;
-                }
-                runs.Add((new TextRun(start, i - start), emoji));
-            }
-            return runs;
-        }
-
-        private static bool IsEmojiAt(ReadOnlySpan<char> text, int index, out int length)
-        {
-            var c = text[index];
-            if (char.IsHighSurrogate(c) && index + 1 < text.Length && char.IsLowSurrogate(text[index + 1]))
-            {
-                length = 2;
-                return true;
-            }
-
-            length = 1;
-            // Attaches to whatever came before, so it must not start a run of the other kind.
-            return c is '️' or '‍';
-        }
-
-        /// <summary>A slice of a text span: an index and a length, so no substring is allocated.</summary>
-        private readonly record struct TextRun(int Start, int Length);
 
         /// <summary>
         /// Draws a run of text AND registers it as a selectable region for this frame. Unless the host
@@ -2650,7 +2612,7 @@ namespace DIR.Lib
         protected void DrawSelectableText(string text, string fontPath, float x, float y, float w, float h,
             float fontSize, RGBAColor32 color, TextAlign horizAlign = TextAlign.Near, TextAlign vertAlign = TextAlign.Center,
             string? href = null)
-            => DrawSelectableText(text, fontPath, FontFallback, x, y, w, h, fontSize, color, horizAlign, vertAlign, href);
+            => DrawSelectableText(text, fontPath, FontFallback, EmojiFontPath, x, y, w, h, fontSize, color, horizAlign, vertAlign, href);
 
         /// <summary>
         /// <see cref="DrawSelectableText(string, string, float, float, float, float, float, RGBAColor32, TextAlign, TextAlign, string?)"/>
@@ -2660,14 +2622,14 @@ namespace DIR.Lib
         /// selectable text would silently drop back to the widget's resolver and split the string
         /// differently from the arrange that sized its rect.
         /// </summary>
-        private void DrawSelectableText(string text, string fontPath, FontFallbackResolver? fallback,
+        private void DrawSelectableText(string text, string fontPath, FontFallbackResolver? fallback, string? emojiFont,
             float x, float y, float w, float h,
             float fontSize, RGBAColor32 color, TextAlign horizAlign, TextAlign vertAlign, string? href)
         {
             if (string.IsNullOrEmpty(fontPath) || string.IsNullOrEmpty(text)) return;
             if (!Renderer.HostRendersSelectableText)
             {
-                DrawText(text.AsSpan(), fontPath, fallback, x, y, w, h, fontSize, color, horizAlign, vertAlign);
+                DrawText(text.AsSpan(), fontPath, fallback, emojiFont, x, y, w, h, fontSize, color, horizAlign, vertAlign);
             }
             _selectableText.Add(new SelectableTextRegion(
                 x, y, w, h, text, fontPath, fontSize, color, horizAlign, vertAlign, href));

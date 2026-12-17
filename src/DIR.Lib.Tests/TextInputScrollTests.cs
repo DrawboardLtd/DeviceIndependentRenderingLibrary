@@ -227,4 +227,143 @@ public class TextInputScrollTests
             renderer.ClipDepth.ShouldBe(0, "a field that leaves a clip pushed clips everything painted after it");
         }
     }
+
+    // ---- A field without the keyboard (#421) ----
+
+    /// <summary>Draws a run as a block of its colour, as long as the run, and counts what is measured.</summary>
+    private sealed class InkRenderer(uint w, uint h) : RgbaImageRenderer(w, h)
+    {
+        public int Measured { get; private set; }
+
+        public override (float Width, float Height) MeasureText(ReadOnlySpan<char> text, string fontFamily, float fontSize)
+        {
+            Measured++;
+            return (text.Length * fontSize * 0.5f, fontSize);
+        }
+
+        public override void DrawText(ReadOnlySpan<char> text, string fontFamily, float fontSize,
+            RGBAColor32 fontColor, in RectInt layout,
+            TextAlign horizAlignment = TextAlign.Center, TextAlign vertAlignment = TextAlign.Near)
+            => FillRectangle(new RectInt(
+                new PointInt(layout.UpperLeft.X + (int)(text.Length * fontSize * 0.5f), layout.UpperLeft.Y + 16), new PointInt(layout.UpperLeft.X, layout.UpperLeft.Y + 8)), fontColor);
+
+        /// <summary>The columns right of the field that hold anything.</summary>
+        public int InkedRightOf(int column)
+        {
+            var inked = 0;
+            for (var x = column; x < (int)Width; x++)
+            {
+                for (var y = 0; y < (int)Height; y++)
+                {
+                    if (Surface.Pixels[((y * (int)Width) + x) * 4 + 3] != 0)
+                    {
+                        inked++;
+                        break;
+                    }
+                }
+            }
+            return inked;
+        }
+    }
+
+    private static InkRenderer PaintIdle(TextInputState state, int times = 1)
+    {
+        var renderer = new InkRenderer(400, 40);
+        for (var i = 0; i < times; i++)
+        {
+            TextInputRenderer.Render(renderer, state, FieldX, FieldY, FieldW, FieldH, "font.ttf", FontSize);
+        }
+        return renderer;
+    }
+
+    [Fact]
+    public void AnIdleFieldsLongValueStaysInsideTheBox()
+        => PaintIdle(new TextInputState { Text = LongValue }).InkedRightOf(FieldX + FieldW + 1).ShouldBe(0);
+
+    [Fact]
+    public void AnIdleFieldsLongPlaceholderStaysInsideTheBox()
+        => PaintIdle(new TextInputState { Placeholder = LongValue }).InkedRightOf(FieldX + FieldW + 1).ShouldBe(0);
+
+    [Fact]
+    public void AnIdleFieldIsMeasuredOncePerChangedText()
+    {
+        var state = new TextInputState { Text = LongValue };
+        PaintIdle(state).Measured.ShouldBeGreaterThan(0);
+        PaintIdle(state, times: 5).Measured.ShouldBe(0, "it draws every frame and asks once");
+
+        state.Text = "short";
+        PaintIdle(state, times: 5).Measured.ShouldBe(1, "another text is another question");
+        PaintIdle(state, times: 5).Measured.ShouldBe(0);
+    }
+
+    [Fact]
+    public void AnIdleFieldIsMeasuredAgainWhenTheSizeOrTheRoomChanges()
+    {
+        var state = new TextInputState { Text = "abcdefgh" };
+        PaintIdle(state).Measured.ShouldBe(1, "it fits, one measure");
+        PaintIdle(state).Measured.ShouldBe(0);
+
+        var big = new InkRenderer(400, 40);
+        TextInputRenderer.Render(big, state, FieldX, FieldY, FieldW, FieldH, "font.ttf", 40f);
+        big.Measured.ShouldBeGreaterThan(0, "a zoom is another question");
+        big.InkedRightOf(FieldX + FieldW + 1).ShouldBe(0, "and it no longer fits, so it is cut inside the box");
+
+        var narrow = new InkRenderer(400, 40);
+        TextInputRenderer.Render(narrow, state, FieldX, FieldY, 30, FieldH, "font.ttf", FontSize);
+        narrow.Measured.ShouldBeGreaterThan(0, "a narrower box is another question");
+        narrow.InkedRightOf(FieldX + 31).ShouldBe(0);
+    }
+
+    [Fact]
+    public void AnIdleFieldCutShortEndsInAnEllipsisAndOffersTheWholeValueOnHover()
+    {
+        var state = new TextInputState { Text = LongValue };
+        var r = new RecordingRenderer(400, 40);
+        TextInputRenderer.Render(r, state, FieldX, FieldY, FieldW, FieldH, "font.ttf", FontSize);
+
+        r.Drawn.ShouldEndWith("\u2026");
+        r.Drawn.Length.ShouldBeLessThan(LongValue.Length);
+        state.IdleCutText.ShouldBe(LongValue);
+
+        state.Text = "short";
+        TextInputRenderer.Render(r, state, FieldX, FieldY, FieldW, FieldH, "font.ttf", FontSize);
+        r.Drawn.ShouldBe("short");
+        state.IdleCutText.ShouldBeNull();
+    }
+
+    [Fact]
+    public void AMaskedFieldCutShortGivesNoHoverText()
+    {
+        var state = new TextInputState { Text = LongValue, IsMasked = true };
+        var r = new RecordingRenderer(400, 40);
+        TextInputRenderer.Render(r, state, FieldX, FieldY, FieldW, FieldH, "font.ttf", FontSize);
+        r.Drawn.ShouldEndWith("\u2026");
+        state.IdleCutText.ShouldBeNull();
+    }
+
+    [Fact]
+    public void AFieldWithNoRoomShowsNothingAndLeavesTheClipBalanced()
+    {
+        foreach (var active in new[] { true, false })
+        {
+            var r = new InkRenderer(400, 40);
+            var state = new TextInputState { Text = "abc", IsActive = active, CursorPos = 3 };
+            TextInputRenderer.Render(r, state, FieldX, FieldY, 4, FieldH, "font.ttf", FontSize);
+            r.ClipDepth.ShouldBe(0);
+            r.InkedRightOf(FieldX + 5).ShouldBe(0, "no room, no text over the neighbour");
+        }
+    }
+
+    private sealed class RecordingRenderer(uint w, uint h) : RgbaImageRenderer(w, h)
+    {
+        public string Drawn { get; private set; } = "";
+
+        public override (float Width, float Height) MeasureText(ReadOnlySpan<char> text, string fontFamily, float fontSize)
+            => (text.Length * fontSize * 0.5f, fontSize);
+
+        public override void DrawText(ReadOnlySpan<char> text, string fontFamily, float fontSize,
+            RGBAColor32 fontColor, in RectInt layout,
+            TextAlign horizAlignment = TextAlign.Center, TextAlign vertAlignment = TextAlign.Near)
+            => Drawn = text.ToString();
+    }
 }

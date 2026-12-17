@@ -2,6 +2,17 @@
 
 **D**evice-**I**ndependent input + **R**endering library for .NET. Provides the shared foundation for both GPU (SDL3 + Vulkan) and terminal (Console) applications. Pure-managed, AOT-compatible, no native dependencies.
 
+```bash
+dotnet add package SharpAstro.DIR
+```
+
+Up to 11.140 the packages were `DIR.Lib` and `DIR.Lib.*`, now deprecated in favour of the `SharpAstro.DIR` ids; the
+assemblies and the `DIR.Lib` namespaces kept their names. The satellites have their own pages:
+[SharpAstro.DIR.Html](https://www.nuget.org/packages/SharpAstro.DIR.Html) (HTML and CSS designs to prototypes),
+[SharpAstro.DIR.Shaping](https://www.nuget.org/packages/SharpAstro.DIR.Shaping) (OpenType text shaping),
+[SharpAstro.DIR.Testing](https://www.nuget.org/packages/SharpAstro.DIR.Testing) (source-scanning test guards) and
+[SharpAstro.DIR.IconBaker](https://www.nuget.org/packages/SharpAstro.DIR.IconBaker) (the `bake-icons` tool).
+
 ## Rendering Primitives
 
 - **`PointInt`** — 2D integer point
@@ -256,7 +267,7 @@ TeX-style box model for rendering mathematical expressions. Each `Box` exposes W
 A LALR.CC-driven markdown + math-mode LaTeX pipeline. The math, markdown-inline, and markdown-block grammars (`grammars/*.lalr.yaml`) are compiled at build time by the `SharpAstro.LALR.CC` source generator into partial classes baked into this assembly — no runtime parser construction, AOT-clean.
 
 - **`MdAst`** — block & inline AST records (`MdParagraph`, `MdHeading`, `MdMathBlock`, `MdList`, `MdTable`, `MdInline`, …)
-- **`MarkdownBlockVisitor`** / **`MarkdownInlineVisitor`** — visitors over the generated grammars; produce the AST.
+- **`MarkdownBlockVisitor`** / **`MarkdownInlineVisitor`** — visitors over the generated grammars; produce the AST; the inline one also makes a bare `http(s)://` or `www.` address an `MdLink` with `IsAutolink` (GFM autolinks).
 - **`LatexUnicodeVisitor`** — math-mode LaTeX → Unicode (inline math: `$x^2$` → `x²`).
 - **`BoxBuildingVisitor`** — math-mode LaTeX → deferred `Box` builders (display math: `$$..$$` → `MathLayout` box tree → `BoxRasterizer`).
 - **`Mhchem`** — renders an mhchem `\ce{...}` body to Unicode (auto-subscripts, arrows, ion charges, …).
@@ -314,13 +325,13 @@ collides with nothing. It records at the draw call, so text drawn by hand into a
 `WireframeOptions.IgnoreText` leaves out labels that lie where data puts them (a map, a chart). It cannot
 see what a GPU pipeline draws, and it only finds what the state it is given produces: feed it long names.
 
-## Test helpers (`DIR.Lib.Testing`)
+## Test helpers (`SharpAstro.DIR.Testing`)
 
 A separate package with no dependency (no xunit, no Shouldly, no `DIR.Lib`) for the test suites of DIR.Lib's consumers.
 `HandMadeTextButtonScan` finds a text button made by hand from a `Builder.Text` leaf instead of `Builder.Button`; a consumer
 keeps its list of allowed sites and source root and lets the scan do the finding.
 
-## Debug builds (`DIR.Lib.Debug`)
+## Debug builds (`SharpAstro.DIR.Debug`)
 
 Since 11.70 the published (Release) `DIR.Lib` carries the inspector core (`DebugInspectorCore`), inert by default.
 A host calls `DebugInspectorCore.StartIfOptedIn(host)`; it starts only when the process sets `DIR_INSPECTOR=1` and
@@ -333,16 +344,16 @@ Since 11.73 `StartIfOptedIn` is behind the feature switch `DIR.Lib.Inspector.IsS
 saying so), and true for build, run and test even when the project declares `PublishAot` (a bare `msbuild /t:Publish` keeps it too unless `-p:DirInspectorSupport=false`). Set the one property `-p:DirInspectorSupport=true` to keep it in a
 publish. Measured on a minimal win-x64 NativeAOT console, the call costs 3,072 bytes with the switch off (1,106,944 to 1,110,016 bytes) and about 1.3 MB with it on (2,433,536 bytes); `tools/inspector-aot-probe` reproduces it. `Start` and `Detached` are the direct calls that root the inspector on purpose and do not consult the switch.
 
-`DIR.Lib.Debug` is the same library at the same version, built Debug, for the remaining `#if DEBUG` types; it is
+`SharpAstro.DIR.Debug` is the same library at the same version, built Debug, for the remaining `#if DEBUG` types; it is
 kept for now and its retirement is a follow-up. Reference one or the other by configuration (Visual Studio needs a
 restore after switching):
 
 ```xml
 <ItemGroup Condition="'$(Configuration)' == 'Debug'">
-  <PackageReference Include="DIR.Lib.Debug" Version="11.40.*" />
+  <PackageReference Include="SharpAstro.DIR.Debug" Version="12.0.*" />
 </ItemGroup>
 <ItemGroup Condition="'$(Configuration)' != 'Debug'">
-  <PackageReference Include="DIR.Lib" Version="11.40.*" />
+  <PackageReference Include="SharpAstro.DIR" Version="12.0.*" />
 </ItemGroup>
 ```
 
