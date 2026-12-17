@@ -26,7 +26,7 @@ namespace DIR.Lib;
 /// <param name="scaleX">Device pixels spanned by one design unit horizontally.</param>
 /// <param name="scaleY">Device pixels spanned by one design unit vertically.</param>
 public sealed class PixelMeasureContext<TSurface>(Renderer<TSurface> renderer, string fontPath, float scaleX, float scaleY)
-    : Layout.IMeasureContext<float>
+    : Layout.IMeasureContext<float>, Layout.IOneFaceMeasure
 {
     /// <summary>The isotropic mapping: one design unit is <paramref name="dpiScale"/> pixels on both axes —
     /// the convention every pixel-authored tree uses, and the default, so existing callers are unchanged.</summary>
@@ -93,6 +93,13 @@ public sealed class PixelMeasureContext<TSurface>(Renderer<TSurface> renderer, s
     }
 
     /// <summary>
+    /// The emoji face this context was GIVEN, never the one derived from <see cref="Fallback"/>: the widget draws a run
+    /// with the emoji face it declares (<c>EmojiRuns</c>), and a resolver whose primary covers a supplementary
+    /// character draws it in the primary when none is declared, so only the stated face splits a run here.
+    /// </summary>
+    internal string? StatedEmojiFontPath => _emojiFontPath;
+
+    /// <summary>
     /// Device pixels per design unit of FONT size — the vertical scale, because an em is a height. On the
     /// isotropic path this is exactly the DPI scale, so <c>fontSize * FontScale</c> is the same number the
     /// painter always multiplied by; on the cell-authored path it is the cell height, so <c>fontSize: 1f</c>
@@ -144,6 +151,17 @@ public sealed class PixelMeasureContext<TSurface>(Renderer<TSurface> renderer, s
     /// a face other than the regular one is measured against that face alone (no fallback runs), as it is drawn.
     /// </summary>
     public Layout.Size<float> MeasureText(ReadOnlySpan<char> text, float fontSize, Layout.TextFace face, Layout.TextWeight weight)
+        => MeasureCore(text, fontSize, face, weight, splitEmoji: true);
+
+    /// <summary>
+    /// For the text inputs and editors, which draw and wrap in the text face alone (a fallback split still applies, as
+    /// it does in their paint) and never through <c>EmojiRuns</c>: measured here the same way, so a box is sized for the
+    /// lines it paints.
+    /// </summary>
+    Layout.Size<float> Layout.IOneFaceMeasure.MeasureTextInTextFace(ReadOnlySpan<char> text, float fontSize)
+        => MeasureCore(text, fontSize, Layout.TextFace.Ui, Layout.TextWeight.Regular, splitEmoji: false);
+
+    private Layout.Size<float> MeasureCore(ReadOnlySpan<char> text, float fontSize, Layout.TextFace face, Layout.TextWeight weight, bool splitEmoji)
     {
         var runPath = ResolveFontPath(face, weight);
         var px = fontSize * FontScale;
@@ -168,6 +186,13 @@ public sealed class PixelMeasureContext<TSurface>(Renderer<TSurface> renderer, s
                 w += renderer.MeasureText(text.Slice(start, length), runFont, px).Width;
             }
             return new Layout.Size<float>(w, lineHeight);
+        }
+
+        // The widget draws a run holding an emoji in two faces when it declares an emoji face, so the advance is the sum
+        // of the two, not the whole run in the text face (which has no glyph for the emoji and gives it no advance).
+        if (splitEmoji && _emojiFontPath is { } emojiFont && EmojiRuns.Applies(emojiFont, runPath, text))
+        {
+            return new Layout.Size<float>(EmojiRuns.Measure(renderer, text, runPath, emojiFont, px), lineHeight);
         }
 
         var width = renderer.MeasureText(text, runPath, px).Width;
@@ -203,7 +228,7 @@ public sealed class PixelMeasureContext<TSurface>(Renderer<TSurface> renderer, s
 
     /// <summary>
     /// Everything <see cref="MeasureText(ReadOnlySpan{char}, float)"/> and the <c>ToSurface</c> family read, as one value-equal key: the renderer
-    /// instance, the font, both scales, the line-height factor, the fallback chain and the emoji face. A context made
+    /// instance, the font, both scales, the line-height factor, the fallback chain and the STATED emoji face (the one derived from the chain follows the chain, and measures nothing of its own). A context made
     /// afresh each frame over the same inputs has an equal key, so a pure subtree's measure survives the frame.
     /// The fallback resolver and renderer count by reference, so a resolver whose coverage changes in place must be
     /// replaced, not mutated.
@@ -212,5 +237,5 @@ public sealed class PixelMeasureContext<TSurface>(Renderer<TSurface> renderer, s
     /// A weak identity was not taken: the key must compare equal for the same live renderer without reflection, and a host
     /// that swaps renderers drops its trees with them.
     /// </summary>
-    public object? MeasureKey => _measureKey ??= (renderer, fontPath, scaleX, scaleY, LineHeightFactor, Fallback, EmojiFontPath, BoldFontPath, MonoFontPath, MonoBoldFontPath);
+    public object? MeasureKey => _measureKey ??= (renderer, fontPath, scaleX, scaleY, LineHeightFactor, Fallback, _emojiFontPath, BoldFontPath, MonoFontPath, MonoBoldFontPath);
 }

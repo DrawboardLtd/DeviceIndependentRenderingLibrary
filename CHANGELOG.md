@@ -9,6 +9,66 @@ this file disagrees with. Bump it there and add the entry here, in the same comm
 Breaking changes carry their migration steps in [MIGRATION.md](MIGRATION.md); this file says what
 changed and why.
 
+## 12.4
+
+A label with an emoji is measured in the faces it is drawn in (#424). A widget that sets only `EmojiFontPath` (no
+`FontFallback`) drew the emoji of a label from that face, but layout measured the whole run in the text face, where the
+emoji has no advance, so a `Builder.Button("🗼 Ask", ...)` came out narrower than its words (37.8 arranged against 62.1
+drawn at 150 %). The split now lives in one internal class, `EmojiRuns`, and answers measure, ellipsis cut, hover
+underline and paint alike: `PixelMeasureContext.MeasureText`, the `TextFit` fit and cut (the cut memo now keys on the
+emoji face), the Content.Text painter, and the width helpers (`FitFontSize`, `MeasureButtonWidth`,
+`MeasureValueColumnWidth`, tab titles, the menu panel, `PrototypePlayer` labels).
+
+What consumers see: a label with an emoji is now wider (as wide as it draws) wherever only `EmojiFontPath` is set. Bold
+and mono text had the same fault with `FontFallback` set too, so it is wider there as well. Text with no emoji, a null
+`EmojiFontPath` and a run split by `FontFallback` by coverage measure exactly as before. No public API change, and
+pilot can drop its Flights page workaround.
+
+## 12.3
+
+Two places where a control was drawn over its neighbour. No API change; a layout that was right stays as it was.
+
+- **A child in its narrow form is placed by the height it draws (#422).** A parent read a child's height off its full form, also when the
+  room it gave the child made it draw its `NarrowForm`. A segmented bar with `wrap: true` in a centred `HStack` was placed as if it were one row
+  high, so its second row came out over the line below, and in a `VStack` the next child started under the first row. Now an `HStack`, a
+  `VStack` and a wrap read the height of the form drawn at the width the child is given. The width is still read off the full form (or
+  the `CellForm` on a cell grid), since the width is what decides the form.
+- **A text field without the keyboard keeps its text inside the box (#421).** Only a focused field clipped, so a value or a placeholder
+  longer than its field ran out over whatever was beside it. It now ends in an ellipsis where it is cut, showing its start, and the field offers the whole text as its hover text (a masked field offers none, its value being bullets). The width is measured when the text, the face, the size or the room changes, not once a frame. A field with no room at all (its box no wider than its padding) draws no text, selection or caret, rather than painting over its neighbour. Console.Lib's cell painter follows in its own flight.
+
+## 12.2
+
+- **Bare addresses are links (#419).** `MarkdownInlineVisitor.Parse` turns a bare `http://`, `https://` or `www.` address
+  in Markdown text into an `MdLink` (GFM extended autolinks), so an app no longer rewrites its Markdown first. The rules,
+  in short: the address starts after the start of the text or any character but a letter, digit or one of `/ . - # @ % = & <`
+  (so `<https://x>` stays text); the host is segments of ASCII letters, digits, `-` and `_` joined by periods, with no `_` in the
+  last two (`www.` needs one more segment, `http://localhost:8080` needs none); the address runs to whitespace, `<`, `>`, a
+  backtick or an unmatched `]`, and then loses trailing `. , ; : ! ? * _ ~ ' "`, a trailing backslash, an entity such as
+  `&amp;`, and a `)` only while the address has more `)` than `(`. Never inside code, math, or a link or image label.
+  The grammar is unchanged and the pairing pass stays linear.
+- **`MdLink.IsAutolink`** (init-only, false by default, so the constructor and `Deconstruct` keep their shape): true for such
+  a link; its label is the address as written and its `Url` the same, with `http://` put in front for `www.`.
+- **Pointer cursor.** Every Markdown link leaf that has an `OnLink` now shows `CursorKind.Pointer`; one with no `OnLink`
+  keeps no hit and no cursor.
+- **For consumers.** Every `Builder.Markdown` surface gains links with no change. Console.Lib prints ` (url)` after a link,
+  so it should skip that for `IsAutolink` (its own flight). pilot's `ChatLinks` links are unchanged, since a rewritten
+  address sits in a link label.
+
+## 12.1
+
+- `SharpAstro.DIR` (and the `SharpAstro.DIR.*` packages) take `SharpAstro.Png` and `SharpAstro.Svg` 3.45 (were 3.42), so the library is tested against the decoders its consumers load. 3.43 to 3.45 are the Codecs releases for JPEG CMYK samples (`JpegDecoder.DecodeCmykTo`), JBIG2 one-symbol dictionaries and the JPEG 2000 progression orders (RLCP, RPCL, PCRL, CPRL), and a faster 9/7 decode. They changed no PNG, APNG or SVG decoding, so nothing here changes and no baseline moved.
+- The packed dependency floor is the version the floating `3.45.*` pin resolved to at pack time, 3.45.2541 for both `SharpAstro.Png` and `SharpAstro.Svg`, not 3.45.0. A consumer pinning either below 3.45.2541 (an earlier 3.45 build such as 3.45.2501 included) gets NU1605 on restore; raise the pin to 3.45.2541 or later.
+- The consumers get the 3.45 floor when they take 12.1: `SharpAstro.Console` (6.0.3641), `SharpAstro.SdlVulkan` (8.0.6651) and `SharpAstro.WebGl` (2.1.801), each of which requires `SharpAstro.DIR` 12.0.14821 or later, and the apps tianwen and pilot. None is changed here.
+
+## 12.0
+
+**The packages move under the `SharpAstro.` prefix** (SharpAstro/.github#20). Only the package ids change: the
+assemblies, the csproj files and every namespace (`DIR.Lib`, `DIR.Lib.Layout`, ...) are the same, and the code is
+11.140's. `DIR.Lib` is now `SharpAstro.DIR`, and `DIR.Lib.Debug`, `.Html`, `.IconBaker`, `.Shaping` and `.Testing`
+are `SharpAstro.DIR.Debug`, `.Html`, `.IconBaker`, `.Shaping` and `.Testing`. The old ids are deprecated on nuget.org
+in favour of the new ones. It is a major release because a graph holding an old id beside a package that depends
+on the new one restores the same assembly twice; [MIGRATION.md](MIGRATION.md) has the port.
+
 ## 11.140
 
 A behaviour fix, additive (#408): a hover inside an open popover no longer raises the tooltip of a region the
