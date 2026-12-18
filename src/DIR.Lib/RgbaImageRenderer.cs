@@ -296,8 +296,10 @@ public class RgbaImageRenderer : Renderer<RgbaImage>
 
                 if (glyph.IsColored)
                 {
-                    // Its own colours, never tinted, but faded with the text: the GPU renderers' rule.
-                    Surface.BlitRgba(gx, gy, glyph.Rgba, glyph.Width, glyph.Height, fontColor.Alpha);
+                    // Its own colours, never tinted by the text's, but faded with the text: the GPU renderers' rule. Under a
+                    // ColorGlyphTint its own colours are the tint's.
+                    var shown = Shown(glyph);
+                    Surface.BlitRgba(gx, gy, shown.Rgba, shown.Width, shown.Height, fontColor.Alpha);
                 }
                 else
                 {
@@ -343,7 +345,8 @@ public class RgbaImageRenderer : Renderer<RgbaImage>
     /// Draw a pre-rasterized <see cref="RgbaGlyphBitmap"/> at <paramref name="dstX"/>/
     /// <paramref name="dstY"/> (top-left corner). Color glyphs (CBDT/COLR/SVG)
     /// keep their own colours and take only <paramref name="color"/>'s alpha, so they
-    /// fade with the text; grayscale-alpha glyphs are tinted with
+    /// fade with the text, unless <c>ColorGlyphTint</c> is set (then they are
+    /// recoloured to the tint); grayscale-alpha glyphs are tinted with
     /// <paramref name="color"/>. Used by MathLayout primitives that compose
     /// their own glyph bitmaps (stretchy delimiters from OT MATH variant /
     /// assembly recipes) and need to paint them with the box's foreground.
@@ -352,10 +355,16 @@ public class RgbaImageRenderer : Renderer<RgbaImage>
     {
         if (glyph.Rgba is null || glyph.Width == 0 || glyph.Height == 0) return;
         if (glyph.IsColored)
-            Surface.BlitRgba(dstX, dstY, glyph.Rgba, glyph.Width, glyph.Height, color.Alpha);
+        {
+            var shown = Shown(glyph);
+            Surface.BlitRgba(dstX, dstY, shown.Rgba, shown.Width, shown.Height, color.Alpha);
+        }
         else
             BlitGlyphTinted(dstX, dstY, glyph, color);
     }
+
+    // A colour glyph as it is drawn: in its own colours, or in ColorGlyphTint's.
+    private RgbaGlyphBitmap Shown(in RgbaGlyphBitmap glyph) => ColorGlyphTint is { } tint ? tint.Apply(glyph) : glyph;
 
     private void BlitGlyphTinted(int dstX, int dstY, RgbaGlyphBitmap glyph, RGBAColor32 color)
     {
