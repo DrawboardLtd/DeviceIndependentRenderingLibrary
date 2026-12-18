@@ -526,7 +526,7 @@ public sealed class InputRouter(WindowUiSettings ui, BackgroundTaskTracker track
             }
         }
 
-        // At rest, selectable text or the space just beside it on its line, where a press starts a selection: the I-beam, as over a
+        // At rest, selectable text, the space just beside it on its line or the leading just above or below it, where a press starts a selection: the I-beam, as over a
         // field. A region that states a cursor keeps it (HitTestCursor's topmost-wins contract), and nothing that acts on a press
         // may be under the point (the same test the press makes), so a button laid over text keeps its own cursor.
         for (var i = widgets.Count - 1; i >= 0; i--)
@@ -1138,7 +1138,7 @@ public sealed class InputRouter(WindowUiSettings ui, BackgroundTaskTracker track
     {
         for (var i = 0; i < widgets.Count; i++)
         {
-            if (widgets[i] is ITextSelectionHost { SelectedText: { Length: > 0 } })
+            if (widgets[i] is ITextSelectionHost { SelectionEnabled: true, SelectedText: { Length: > 0 } })
             {
                 return true;
             }

@@ -29,8 +29,10 @@ public class TextSelectionHostTests : IDisposable
             => Drawn.Add((text.ToString(), fontColor));
     }
 
-    private sealed class Host(Renderer<RgbaImage> renderer, bool optIn) : PixelWidgetBase<RgbaImage>(renderer)
+    private sealed class Host(Renderer<RgbaImage> renderer, bool optIn, bool routed = true) : PixelWidgetBase<RgbaImage>(renderer)
     {
+        protected override bool SelectionRouted => routed;
+
         protected override RGBAColor32 SelectionBackground => Bar;
 
         public void ShareWith(Host other) => ShareUiContext(other);
@@ -45,6 +47,13 @@ public class TextSelectionHostTests : IDisposable
             }
 
             RenderLayout(root, new RectF32(0f, 0f, 200f, 120f), fontPath: "stub.ttf", scale: DesignScale.One);
+        }
+
+        /// <summary><paramref name="page"/> opted in and laid to the right of <paramref name="beside"/>, which is not: a rail beside the page.</summary>
+        public void RenderBeside(Layout.Node beside, Layout.Node page)
+        {
+            BeginFrame();
+            RenderLayout(Layout.Builder.HStack(beside, WithSelection(page).Stretch()), new RectF32(0f, 0f, 200f, 120f), fontPath: "stub.ttf", scale: DesignScale.One);
         }
     }
 
@@ -117,6 +126,59 @@ public class TextSelectionHostTests : IDisposable
         router.CursorAt(155f, 10f).ShouldBe(CursorKind.Text, "on the text");
         router.CursorAt(100f, 10f).ShouldBe(CursorKind.Text, "50 px in front of it, within reach");
         router.CursorAt(10f, 10f).ShouldBeNull("140 px in front of it, out of reach");
+    }
+
+    [Fact]
+    public void APressBesideTheTextButOutsideTheNodeTheSelectionWasLaidOverStartsNothing()
+    {
+        // pilot's nav rail, 2026-12-18: a tab level with the page's first column lay within the 100 px a press reaches beside a line,
+        // the rail had no region there that the page could see, and a click on the tab selected the page's text instead.
+        // A rail x 0..50 that did not opt in; the page x 50..200, its text 30 px in, at x 80..200 on the text's row.
+        var (host, router) = Fixture();
+        host.RenderBeside(
+            Layout.Builder.Spacer().WFixed(50f).HFixed(120f),
+            Layout.Builder.HStack(Layout.Builder.Spacer().WFixed(30f).HFixed(20f), Layout.Builder.Text("hello world", 20f).Selectable().WFixed(120f).HFixed(20f)));
+        var text = host.SelectableTextRegions.ToArray().ShouldHaveSingleItem();
+        text.X.ShouldBe(80f);
+        var y = text.Y + text.Height / 2f;
+
+        router.CursorAt(30f, y).ShouldBeNull("in the rail, 50 px in front of the text: within reach, but not the page's");
+        host.Selection.StartsAt(49f, y).ShouldBeFalse("the rail's last pixel");
+        Down(router, 30f, y).ShouldBeFalse("the press is the rail's");
+        router.Handle(new InputEvent.MouseMove(120f, y, MouseButton.Left));
+        router.Handle(new InputEvent.MouseUp(120f, y, MouseButton.Left));
+        host.Selection.HasSelection.ShouldBeFalse("nothing was selected from the rail");
+
+        // Inside the page, in front of the text, the reach is as before.
+        router.CursorAt(55f, y).ShouldBe(CursorKind.Text, "the page's first pixel, 25 px in front of the text");
+        Down(router, 55f, y).ShouldBeTrue();
+        router.Handle(new InputEvent.MouseMove(130f, y, MouseButton.Left));
+        router.Handle(new InputEvent.MouseUp(130f, y, MouseButton.Left));
+        router.Handle(new InputEvent.KeyDown(InputKey.C, InputModifier.Ctrl)).ShouldBeTrue();
+        _clipboard.ShouldBe(["hello"]);
+    }
+
+    [Fact]
+    public void ADragBegunInsideTheNodeFollowsThePointerOutOfItAndAFrameWithNoAreaClearsTheLimit()
+    {
+        // Rail x 0..50, page x 50..200 with its text at x 80..200 (as above).
+        var (host, router) = Fixture();
+        host.RenderBeside(
+            Layout.Builder.Spacer().WFixed(50f).HFixed(120f),
+            Layout.Builder.HStack(Layout.Builder.Spacer().WFixed(30f).HFixed(20f), Layout.Builder.Text("hello world", 20f).Selectable().WFixed(120f).HFixed(20f)));
+        var y = host.SelectableTextRegions.ToArray().ShouldHaveSingleItem().Y + 10f;
+
+        // Nearest is unconstrained: a drag from inside that leaves the node to the left still selects up to the pointer.
+        Down(router, 120f, y).ShouldBeTrue();
+        router.Handle(new InputEvent.MouseMove(10f, y, MouseButton.Left));
+        router.Handle(new InputEvent.MouseUp(10f, y, MouseButton.Left));
+        host.Selection.HasSelection.ShouldBeTrue("the drag followed the pointer into the rail");
+        host.Selection.Clear();
+
+        // The two-argument Frame states no area, so it clears the limit set by the painted frame.
+        host.Selection.StartsAt(30f, y).ShouldBeFalse("limited to the node");
+        host.Selection.Frame(host.SelectableTextRegions, default);
+        host.Selection.StartsAt(30f, y).ShouldBeTrue("no area, no limit");
     }
 
     [Fact]
@@ -397,5 +459,112 @@ public class TextSelectionHostTests : IDisposable
 
         _clipboard.ShouldBeEmpty();
         IsColour(25, 10, Bar).ShouldBeFalse();
+    }
+
+    // The unrouted widget paints and answers Selection (the widget drives it), while the router leaves it alone.
+    private (Host Host, InputRouter Router) Unrouted()
+    {
+        var host = new Host(_renderer, optIn: true, routed: false);
+        var router = new InputRouter(host.Ui, new BackgroundTaskTracker(), () => _redraws++)
+        {
+            Widgets = () => [host],
+            SetClipboardText = _clipboard.Add,
+        };
+        return (host, router);
+    }
+
+    private static void SelectHello(Host host)
+    {
+        host.Selection.HandleInput(new InputEvent.MouseDown(1f, 10f), (_, _) => true).ShouldBeTrue();
+        host.Selection.HandleInput(new InputEvent.MouseMove(50f, 10f, MouseButton.Left), (_, _) => true);
+        host.Selection.HandleInput(new InputEvent.MouseUp(50f, 10f, MouseButton.Left), (_, _) => true);
+    }
+
+    [Fact]
+    public void AnUnroutedWidgetPaintsItsBandAndAnswersSelectionWhileTheRouterLeavesItAlone()
+    {
+        var (host, router) = Unrouted();
+        host.Render(Page());
+
+        // The router never presses, moves or releases for it.
+        Down(router, 1f, 10f).ShouldBeFalse();
+        router.Handle(new InputEvent.MouseMove(50f, 10f, MouseButton.Left)).ShouldBeFalse();
+        router.Handle(new InputEvent.MouseUp(50f, 10f, MouseButton.Left)).ShouldBeFalse();
+        host.Selection.Dragging.ShouldBeFalse();
+        router.CursorAt(25f, 10f).ShouldBeNull("no I-beam for a selection the router does not drive");
+
+        // The widget drives it itself: the band is painted and Selection answers.
+        SelectHello(host);
+        host.Render(Page());
+        host.Selection.Text.ShouldBe("hello");
+        IsColour(25, 10, Bar).ShouldBeTrue("the band is painted");
+
+        // Ctrl+C, a right press, I-beam and a press elsewhere are not the router's.
+        router.Handle(new InputEvent.KeyDown(InputKey.C, InputModifier.Ctrl)).ShouldBeFalse();
+        _clipboard.ShouldBeEmpty();
+        string? offered = null;
+        router.OpenSelectionMenu = (_, text) => offered = text;
+        Down(router, 25f, 10f, MouseButton.Right).ShouldBeFalse();
+        offered.ShouldBeNull();
+        router.CursorAt(25f, 10f).ShouldBeNull();
+        Down(router, 150f, 100f);
+        host.Selection.Text.ShouldBe("hello", "a press elsewhere does not clear it: the widget decides");
+    }
+
+    [Fact]
+    public void AnUnroutedWidgetsSelectionDoesNotSwallowAClickOnARowOfARoutedWidget()
+    {
+        var unrouted = new Host(_renderer, optIn: true, routed: false);
+        var routed = new Host(_renderer, optIn: true);
+        unrouted.ShareWith(routed);
+        var router = new InputRouter(unrouted.Ui, new BackgroundTaskTracker(), () => _redraws++)
+        {
+            Widgets = () => [unrouted, routed],
+            SetClipboardText = _clipboard.Add,
+        };
+        unrouted.Render(Page());
+        routed.Render(Layout.Builder.VStack(
+            Layout.Builder.Spacer().WFixed(1f).HFixed(60f),
+            Row()));
+        SelectHello(unrouted);
+        unrouted.Selection.Text.ShouldBe("hello");
+
+        // The text of the row carries a tooltip over it, so the press is taken by the routed widget's selection and the click waits
+        // for the release, where AnySelection decides; the unrouted widget's selection must not hold it back.
+        Down(router, 25f, 70f);
+        router.Handle(new InputEvent.MouseUp(25f, 70f, MouseButton.Left));
+
+        _clicks.ShouldBe(1, "the row of the routed widget still takes its click");
+        unrouted.Selection.Text.ShouldBe("hello", "and the unrouted widget's selection is left alone");
+    }
+
+    // A widget that overrides nothing: routed by default, so existing consumers keep their selection.
+    private sealed class PlainHost(Renderer<RgbaImage> renderer) : PixelWidgetBase<RgbaImage>(renderer)
+    {
+        protected override RGBAColor32 SelectionBackground => Bar;
+
+        public void Render(Layout.Node page)
+        {
+            BeginFrame();
+            RenderLayout(WithSelection(page), new RectF32(0f, 0f, 200f, 120f), fontPath: "stub.ttf", scale: DesignScale.One);
+        }
+    }
+
+    [Fact]
+    public void AWidgetThatOverridesNothingIsRoutedByDefault()
+    {
+        var host = new PlainHost(_renderer);
+        var router = new InputRouter(host.Ui, new BackgroundTaskTracker(), () => _redraws++)
+        {
+            Widgets = () => [host],
+            SetClipboardText = _clipboard.Add,
+        };
+        host.Render(Page());
+
+        DragHello(router);
+        host.Selection.Text.ShouldBe("hello");
+        router.Handle(new InputEvent.KeyDown(InputKey.C, InputModifier.Ctrl)).ShouldBeTrue();
+        _clipboard.ShouldBe(["hello"]);
+        router.CursorAt(25f, 10f).ShouldBe(CursorKind.Text);
     }
 }

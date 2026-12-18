@@ -9,6 +9,122 @@ this file disagrees with. Bump it there and add the entry here, in the same comm
 Breaking changes carry their migration steps in [MIGRATION.md](MIGRATION.md); this file says what
 changed and why.
 
+## 14.0
+
+**One colour type underneath: SharpAstro.Codecs 4.0 and SharpAstro.Fonts 3.0.** DIR.Lib's own API does not change.
+Codecs 4.0 moves `RGBAColor32` into `SharpAstro.Codecs.Abstractions` (namespace still `SharpAstro.Raster`) and
+removes the vector scene's `Rgba32`, so the UI's colours and the scene's are one type, and an SVG icon's
+`currentColor` is a UI colour as it is (SharpAstro/Codecs#124). Fonts.Lib 3.0 follows (its COLR, CPAL and SVG glyph
+APIs take and give `RGBAColor32`). Major because those packages' majors reach a consumer through DIR.Lib; MIGRATION.md
+says what a consumer that named `Rgba32` renames.
+
+- Pins: `SharpAstro.Raster`, `.Svg` and `.Png` 4.0, `SharpAstro.Fonts` and `SharpAstro.Fonts.Shaping` 3.0.
+- No pixel moves: the render and baseline tests hold unchanged. `VectorIconRenderTests` no longer converts between
+  the two colour types, there being one.
+- DIR.Lib 13.0 keeps running beside Raster 4.0 (Raster forwards `RGBAColor32`), so a consumer can take 14.0 when it
+  is ready.
+## 13.1
+
+- **A press starts a text selection only inside the node `WithSelection` laid it over.** For `PixelWidgetBase` hosts that use `WithSelection`,
+  `TextSelection.Frame` now keeps the rect of the leaf `WithSelection` arranged (through an internal overload; the public
+  two-argument `Frame` passes none, so a host driving `TextSelection<TSurface>` itself sees no change), and a press outside it starts nothing; before, a press beside the text but
+  outside that node (a sibling's chrome, a margin) could begin a selection. A drag begun inside still follows the pointer
+  out of the node, and a `Frame` given no area clears the limit. One `WithSelection` call per tree: a second would
+  replace the rect and share the selection. Behaviour change for `PixelWidgetBase` hosts that relied on a press anywhere starting one.
+
+## 13.0
+
+**The raster and glyph types move out of DIR.Lib.** `RgbaImage`, `RGBAColor32`, `ContentTransform`, `Rotation90`,
+`CoverageMask` and `PolygonRasterizer` now live in the new `SharpAstro.Raster` package (3.46, namespace
+`SharpAstro.Raster`), and `ManagedFontRasterizer` with `RasterizerFootprint`, `GlyphIdentity`, `FontFaceId`,
+`BoundedCache`, `SdfGlyphBitmap`, `MtsdfGlyphBitmap` and `GlyphMapHint` live in `SharpAstro.Fonts` 2.1 (namespace
+`SharpAstro.Fonts.Rendering`; `GlyphMapHint` in `SharpAstro.Fonts.Tables.Cmap`). `GlyphBitmap` is
+`RgbaGlyphBitmap` there. A PDF page renderer and TianWen.Lib can now use them without DIR.Lib's UI toolkit
+(SharpAstro/Codecs#121, SharpAstro/Fonts.Lib#49, #432). Breaking: the types leave DIR.Lib's namespace with no
+forwarding, so a consumer ports as MIGRATION.md says.
+
+- Pins: `SharpAstro.Raster` 3.46 (new), `SharpAstro.Svg` and `SharpAstro.Png` 3.46, `SharpAstro.Fonts` and
+  `SharpAstro.Fonts.Shaping` 2.1.
+- `UseLocalSharpAstroRaster` builds against the sibling Codecs source when it is present, as the Svg and Png switches do.
+- `RgbaImageRenderer` draws its lines and ellipses through `RgbaImage`'s own primitives, so each has one
+  implementation. The polyline and dash methods still loop over the virtual `DrawLine`, so a subclass sees every segment. A line, ellipse or thick ellipse ring is drawn by RgbaImage directly: `DrawEllipse` and `FillEllipse` no longer pass through the virtual `FillRectangle`, so a subclass overriding it no longer sees the ring spans (the pixels are the same).
+- No pixel moves: the render and baseline tests hold unchanged. The tests of the moved types went with them
+  (`BoundedCache`, `FontFaceId`, cmap, glyph outline, MTSDF, Type 1 and subset-font tests to SharpAstro.Fonts.Tests; the
+  raster, coverage and polygon tests to SharpAstro.Raster's), and `RgbaImageContentTransformTests` keeps the three
+  renderer tests only DIR.Lib has.
+
+Packages built on DIR.Lib 12.x (Console.Lib, SdlVulkan.Renderer, WebGl.Renderer, the Canon SDK) do not load beside 13.0;
+their 13.0 releases follow. See [MIGRATION.md](MIGRATION.md).
+
+## 12.8
+
+**A CPU fill pays for its own pixels, not the surface's.** `PolygonRasterizer` cleared and handed over every row it
+swept across the whole surface width, and `CoverageMask.FlushTo` walked every dirty row across the whole width too, so a
+small fill on a wide surface cost two full-width passes per row it covered. A drawing of thousands of small fills spent
+most of its time there: 40% of a 1,448 px wide page of 2,400 fills went into that walk. Additive; no pixel moves.
+
+- A sweep row clears and hands over only the columns its spans wrote. `CoverageMask.MaxRow(y, x0, values)` takes a row
+  that starts at a column; `MaxRow(y, values)` is that from column 0.
+- The mask keeps the columns it was given as well as the rows, and composites and clears only that rectangle, a row at a
+  time (`RgbaImage.BlendCoverageRow`, internal: the clip and the mapping settled once per row, and a pixel at full alpha
+  written rather than blended, which compositing makes the same).
+- The crossings of a sub-scanline are insertion-sorted and the edges sorted with a struct comparer, where both went
+  through a comparison delegate. The order among equal values does not reach a pixel: the span between equal crossings
+  is empty, and the winding past a run of them is the same in any order.
+- **A transparent `FlushTo` now clears what was gathered.** It returned before clearing, so the next operation
+  composited the transparent one's coverage in its own colour.
+
+Measured on a PDF page renderer built on these, drawing at 2048 px, steady state, medians of three alternating rounds of
+20: an architectural sheet 1,354 to 362 ms, a hatched detail sheet 285 to 75 ms, a vector cover 73 to 28 ms, a plan page 80 to
+45 ms. `CoverageSweepEquivalenceTests` holds random fills on a plain, a clipped and a quarter-turned image to the sweep
+and flush as they were, byte for byte.
+
+## 12.7
+
+- **Segmented: an unchosen segment reads, and the chosen one shows, on a dark one-hue palette (#430).** On pilot's Night
+  (red on black) a Neutral `Segmented` or `SegmentedMany` drew an unchosen mark and word in `DimText`, 700000 on the
+  140000 track, 1.6:1. They now use `UiPalette.ControlDimText` (internal): `DimText` moved toward `ControlText` in tenths
+  to the first step that reads 4.5:1 on the track and on the hover fill, in every pixel and cell form. With one ink for
+  both, the choice would show only by a 1.1:1 pill, so the chosen segment (or chosen run of `SegmentedMany`; each chosen
+  segment in the wrapped form) also gets a 1 px edge (`UiPalette.ControlChosenEdge`: `ControlEdge` where it reads 3:1 on
+  the track, else moved toward `ControlText` in tenths), laid over it as an `Overlay` layer so no segment moves or
+  resizes. Every multi-hue palette, and a one-hue palette whose `DimText` already reads 4.5:1, draws exactly as before
+  (no new node). Locked and Accent bars are unchanged. Limit: the cell form gets the lifted ink but no edge, since a
+  border takes a column a side on a cell grid. Consumers' Night captures change (pilot's DesignsView frame toolbar, any
+  tianwen night-red Neutral Segmented).
+
+## 12.6
+
+- **Segmented: a segment's icon and word are centred in its height (#428).** The icon and the word of a segment sat in a
+  row that was not cross-centred, so the content rode 4 to 5 px above the middle at `ButtonHeight` 28 and the word nearly
+  touched the fill's top edge. The row is now `CrossCenter()`ed, as `IconToggle`, `Chip` and `Button` already were. It
+  holds in the one-row, wrapped and cell forms, for `Segmented` and `SegmentedMany`, both looks, locked or not. Icon-and-word
+  segments therefore move down, and a consumer's captures of them change; word-only and icon-only segments do not. No API
+  change. `SegmentedCenteringTests` pins it on the arranged nodes.
+
+## 12.5
+
+`TextSelection` takes pilot's selection behaviour so pilot can drop its copy (#426). Additive: no signature changed.
+
+1. **One highlight band per visual line.** The highlight runs from a line's first covered glyph to its last, so no patch
+   per word and no gap between words; `Contains` answers for the same bands. A widget that changes nothing now sees bands
+   per line.
+2. **A press in the leading selects.** A left press just above or below a line (up to half the gap to the nearest text on
+   that side that shares its columns, 4 px with none) starts a selection at that line, the same reach left and right as
+   the existing reach beside a line. A widget that changes nothing now sees this too, and the I-beam shows there.
+3. **Row drags.** New overload `TextSelection<TSurface>.HandleInput(InputEvent, Func<float, float, bool> inert,
+   Func<float, float, bool>? row)` beside the unchanged two-argument one (a separate overload, so the published signature
+   stays). Where `row(x, y)` is true and a single left press would start a selection, the press returns false (the row keeps
+   its click) and is armed; the selection starts at the place pressed, looked up in the current frame, once the pointer has
+   moved 4 px. A release before that selects nothing. New `Pending` (an armed press, neither a drag nor released) and
+   `Cancel()` (lets go of the selection and of an armed press). `Clear()` keeps the armed press, because the row's own
+   click may clear the selection on that same press; so does a `Frame` that drops the selection.
+4. **A widget can route its own selection.** New `PixelWidgetBase.SelectionRouted` (protected virtual, true). A widget
+   overriding it to false keeps `WithSelection`'s leaf, `Selection`, the viewport, colours and painting, while
+   `InputRouter` never presses, moves, copies, clears or shows an I-beam for its selection. `InputRouter` now also asks
+   `SelectionEnabled` when deciding whether any selection exists, so an unrouted widget's selection no longer swallows the
+   click under the text of a routed one.
+
 ## 12.4
 
 A label with an emoji is measured in the faces it is drawn in (#424). A widget that sets only `EmojiFontPath` (no
