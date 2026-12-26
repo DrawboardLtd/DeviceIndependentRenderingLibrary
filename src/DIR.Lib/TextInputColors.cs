@@ -45,11 +45,13 @@ public record TextInputColors
     /// <para>
     /// A field sits ON a panel and must read as recessed into it, so the ground comes from
     /// <see cref="UiPalette.ContentBg"/> rather than <see cref="UiPalette.PanelBg"/>; focus lifts it
-    /// halfway back toward the panel. Both borders and the caret come from the accent, which is what
-    /// keeps focus legible on a palette whose accent is the only saturated colour it has.
+    /// halfway back toward the panel. The focused border and the caret say where the keyboard is, so they
+    /// come from <see cref="UiPalette.Focus"/>, as the ring of every other control does. That is the accent
+    /// unless a palette states its own, which is what keeps focus legible on a palette whose accent is the
+    /// only saturated colour it has.
     /// </para>
     /// <para>
-    /// The caret takes the accent rather than the text colour deliberately. On a palette with a single
+    /// The caret takes that colour rather than the text colour deliberately. On a palette with a single
     /// hue to spend, a caret drawn in the text colour is invisible against the text it sits beside.
     /// </para>
     /// </remarks>
@@ -58,12 +60,48 @@ public record TextInputColors
         Background = palette.ContentBg,
         BackgroundActive = Blend(palette.ContentBg, palette.PanelBg, 0.5f),
         Border = palette.Separator,
-        BorderActive = palette.Accent,
+        BorderActive = palette.Focus,
         Text = palette.BodyText,
         Placeholder = palette.DimText,
-        Cursor = palette.Accent,
+        Cursor = palette.Focus,
         Selection = palette.Selection,
     };
+
+    /// <summary>
+    /// These colours for a field inside a disabled node (<see cref="Layout.Node.DisabledReason"/>), drawn over
+    /// <paramref name="behind"/>: its box half way toward what is behind it, and its text half way toward that box, which is
+    /// what the text is drawn on.
+    /// </summary>
+    /// <remarks>
+    /// The focused colours are the resting ones and the caret and the selection are the box, so a field disabled while it had
+    /// the keyboard does not show as having it for the one frame before it is blurred. Public because every painter of a
+    /// field owes the same look: the pixel one, and a cell surface's.
+    /// </remarks>
+    public TextInputColors DisabledOver(RGBAColor32 behind)
+    {
+        var box = HalfWay(Background, behind);
+        var edge = HalfWay(Border, behind);
+        return this with
+        {
+            Background = box,
+            BackgroundActive = box,
+            Border = edge,
+            BorderActive = edge,
+            Text = HalfWay(Text, box),
+            Placeholder = HalfWay(Placeholder, box),
+            Cursor = box,
+            Selection = box,
+        };
+    }
+
+    /// <summary>The one dimming rule of a disabled node, <c>PixelWidgetBase.DimTowards</c>: half way to
+    /// <paramref name="background"/>, with the colour's own alpha.</summary>
+    internal static RGBAColor32 HalfWay(RGBAColor32 color, RGBAColor32 background)
+        => new(
+            (byte)((color.Red + background.Red) / 2),
+            (byte)((color.Green + background.Green) / 2),
+            (byte)((color.Blue + background.Blue) / 2),
+            color.Alpha);
 
     private static RGBAColor32 Blend(RGBAColor32 a, RGBAColor32 b, float t)
     {

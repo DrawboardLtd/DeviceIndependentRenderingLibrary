@@ -9,6 +9,234 @@ this file disagrees with. Bump it there and add the entry here, in the same comm
 Breaking changes carry their migration steps in [MIGRATION.md](MIGRATION.md); this file says what
 changed and why.
 
+## 14.11
+
+A colour glyph in a night tint keeps its outline. No API change: it is `SharpAstro.Fonts` 3.5 (SharpAstro/Fonts.Lib#59).
+
+- **Under `Renderer.ColorGlyphTint`** a glyph's darkest pixels were drawn in the tint's dark end, whatever they were. With 14.10 a white house
+  lost its red roof by that and a target its outer ring: on a lit row both were as dark as the row. Black is still drawn there in a glyph a
+  quarter of which is bright, and otherwise only the darkest few (at most 15 % of the solid pixels) of a much brighter
+  glyph can be. Nothing is darker than with 14.10. All emoji together give 4 % more light, and the parts inside a glyph lie a little closer
+  together: the arrows of 🔄 have 3.1:1 to their tile in tianwen's night, where it was 3.4:1.
+- A glyph drawn without a tint is as it was. A consumer that compares drawings of tinted emoji has to renew those; no baseline here is one.
+
+## 14.10
+
+A colour glyph has no rim, and one in a night tint is readable whatever its colours. No API change: it is `SharpAstro.Fonts` 3.4
+(SharpAstro/Fonts.Lib#56, SharpAstro/Fonts.Lib#58).
+
+- The soft edge of nearly every emoji was too dark, or tinted, because its colour was multiplied by its coverage twice (COLR) or mixed
+  with the colour that its picture's empty pixels happen to hold (CBDT). It has the glyph's own colour now. The smaller the glyph the more
+  of it is edge: the tower on a 14-pixel button was a dull red on a light page and is a bright one.
+- **Under `Renderer.ColorGlyphTint` the whole face of a glyph can change**, not its edge alone. The tint placed each pixel between its two
+  colours by the glyph's own darkest and brightest one, and the rim had been the darkest. A glyph that is dark, or of a few shades, is
+  drawn brighter now: a quarter of the solid pixels of every emoji have a colour with 3:1 on black in the nights of pilot and tianwen,
+  which 21 to 38 % of them did not have. That is each pixel's colour at full strength: its coverage is not counted, so a glyph as drawn,
+  its partly covered pixels mixed with the black, can have less. All emoji together give 11 to 26 % more light than before, which a night
+  palette that counts its light should know. The cost: a small symbol on a tile (⏸, ▶, 🆔)
+  stands off the tile less than it did, 1.5:1 now in pilot's night and 1.9:1 in tianwen's.
+- It is a minor version and not a patch because pictures change, by up to 64 levels at the edges, and by more in a tint: a consumer that
+  compares drawings with emoji in them has to renew those.
+- Baselines: `color_noto_emoji.png`, `color_noto_emoji_dice.png`, `color_tianwen_sidebar.png`, `color_weather_emoji.png`,
+  `color_xiangqi.png`, `emoji_label_dark.png`, `emoji_label_light.png` and the five `milky_way_icon_*.png`.
+
+## 14.9
+
+The edge of a chosen segment can be wider than one unit. Additive: one init-only property.
+
+- **`ButtonGroupStyle.SelectedEdgeWidth`** (1 by default, so 14.8's edge is unchanged) is the width of `SelectedEdge` in design
+  units. A standard button has an edge of one unit too (`UiMetrics.ControlEdgeWidth`), and on a red night palette the two
+  colours are only 2:1 apart, so in a row of both the chosen segment differed from a button by a shade of orange. An edge of
+  two units says it by its form. It is laid over the fill as before, so nothing moves with the choice at any width.
+
+**Fix, in a 14.9 patch: a field keeps its lower edge between two pixels.** Fills, borders and clips cut each edge of a rect
+down to its pixel, but a text field and an editor took their corner and their size to the nearest one. In a row that starts
+at 484.6, which a page that shares its height out makes at most window sizes, the field stood a pixel under its row and the
+ground of the next row covered its lower edge. Both stand on their row's pixels now, and so do their press areas and a field's leading icon. Only a
+field between two pixels moves, and by one pixel.
+
+**Fix, in a 14.9 patch: a label is not cut in a box that was made for it.** A box as wide as its text has a padding added to that width and taken off again,
+and the sum can come back a few millionths of a pixel short. The text then counted as too wide and ended in an ellipsis: 102 of 2,412 button labels over
+display sizes from 100 % to 300 %, "Cancel" as "Can…" at 120 %, and as many plain texts. A run may now measure a hundredth of a pixel past its room, in the
+engine's wrap (a button's label, a paragraph's words), in `TextFit`, and in the choice of a narrow form (a `Segmented` or `IconToggle` in a box made for
+its words keeps them). A cell grid is unchanged: cells add up.
+
+## 14.8
+
+A chosen segment can be shown by an edge, and a text field with the keyboard is drawn in the palette's focus colour.
+Additive: one init-only property.
+
+- **`ButtonGroupStyle.SelectedEdge`** (`RGBAColor32?`, null by default) draws a one-unit edge round the chosen segment of a
+  `Builder.ButtonGroup`, at the style's `CornerRadius`. It is for a palette that cannot say "chosen" with a bright fill: on
+  tianwen's red night palette a wash of the accent leaves its words at 2.9:1 at best and the full accent is a bright patch
+  in the dark, where a dark fill with the accent as its edge and its words reads at 6.8:1. The edge is laid over the fill
+  and takes no room, so no word and no press area moves with the choice, and a group sized to its widest option does not
+  grow. A cell grid draws none, since a border there costs the label a column either side. A group that states no edge
+  builds the tree it always did.
+- **`TextInputColors.FromPalette`** takes the focused border and the caret from `UiPalette.Focus` and no longer from
+  `Accent`: they say where the keyboard is, as the ring of every other control does. `Focus` is the accent unless a palette
+  states its own, so nothing changes for a palette that does not. One that shows a choice by an edge in its accent should
+  state one, or a chosen control and a focused one look alike.
+- Baseline: `button_group_chosen_edge.png`.
+
+## 14.7
+
+A text field inside a disabled node is disabled with it. Additive: three init-only properties and a method.
+
+- A `Content.TextInput` or `Content.TextEditor` under `.Disabled(reason)`, its own or a container's, was drawn as if it
+  could be used and could be: it kept the I-beam, took the press, Tab, its shortcut and `FocusOnOpen`, and then whatever
+  was typed. It is now drawn dimmed and at rest, and is no field to `InputRouter`: nothing gives it the keyboard, one that
+  had the keyboard when it was disabled gives it up after that frame, and hovering it shows the reason with the
+  `NotAllowed` cursor. A value too long for its field is still given whole on hover, with the reason on the line under it,
+  and a long text in an editor still turns with the wheel.
+- A field whose `FocusOnOpen` was already answered does not take the keyboard again when it is enabled: it never left
+  the screen. `ClickableRegion.DisabledField` (init-only) names the field a disabled region draws; a surface that draws a
+  disabled field sets it.
+- A `Shortcut` on a node inside a disabled container no longer fires. Before, only the node's own reason stopped it.
+- `ArrangedNode<T>.IsDisabled` (init-only) says on a captured node whether it is disabled by its own reason or by a node it
+  stands in. `LayoutDamage.PaintSignature.Disabled` (init-only) makes becoming disabled a change of everything the node
+  holds, which the damage diff missed.
+- `TextInputColors.DisabledOver(behind)` gives a field's colours in a disabled node, so every painter dims it alike.
+- Consumer note: a cell surface that captures its own nodes (Console.Lib) marks them the same way for its shortcuts,
+  leaves its disabled fields out of what it registers, and draws them in those colours.
+
+**Fix, in a 14.7 patch: the border of a coloured box is drawn.** The pixel painter laid a `Content.Box`'s own colour over
+the border its node declares, so `Box(w, h, colour).Border(...)` had none and nothing said so. An off `Builder.Switch` of
+a `SwitchSize` in a light palette therefore had no outline round its knob, which is 1.07:1 on its track without one, and a
+prototype's missing picture had no frame. The colour now goes on under the border, as a background does and as a cell
+surface always drew it. It still covers the background and so a hover fill: a box that changes under the pointer states
+its colour with `Bg`. The switch's knob does, so an off one now lightens with its track, as its style always said.
+
+**Fix, in a 14.7 patch: a switch's knob is one size.** An outlined knob is as big as a plain one (it was 2 units bigger),
+and the off knob is round (the track's edge took room from it, so it was drawn squashed), at every display scale: on a
+pixel surface the switch's two outlines now take no layout room, where a whole-pixel border had cost more at 150% than the
+padding it stood for. Only the pictures with a switch in them changed, and in those only the knob.
+
+**Fix, in a 14.7 patch: a disabled control is drawn in the ink its style states.** The pixel painter dims what a caller
+disables half way to its background, and it did so to the library's own controls too, on top of the ink their style had
+already dimmed. An ink chosen to read at 3:1 or 4.5:1 reached the screen at 1.7:1 to 2.3:1. These are now drawn in the ink they state: a `Button` of every kind (the `BusyButton`
+at rest with it), a `Chip`, a `RemovableChip`, a `SplitButton`, a `ToggleTile`, a labelled `Switch`, a locked `Segmented`
+and a single disabled segment of a `Segmented`, which reads 3:1 or more on the fill it stands on.
+Everything else in a disabled node is dimmed as before: a caller's own text and marks, an `IconToggle`, a `Checkbox`, a
+dropdown row, a `SettingRow`, a segment's own `Ink`, and the `NavigationStrip`, whose colours are the host's. A cell surface
+dims no text, so this change to the painter does nothing there. It draws the ink a control declares, though, so the changes to
+declared inks show there too: a single disabled `Segmented` segment, and the three fixes below (a locked `Segmented`, the red
+night themes and a disabled accent button).
+
+**Fix, in a 14.7 patch: Cancel on a `ConfirmStrip` can be read.** It was written in the dim ink, which is made for a panel, on
+the strip's tint: 4.0 to 4.2:1 in a dark palette, 4.3:1 under the pointer, about 3:1 in a red night one. It is in the control
+ink (`UiPalette.ControlText`) now, as are the strip's question and the Cancel of `ConfirmChoices`, which were in the body text:
+4.2 to 4.3:1 on the tint in a red night. The control ink is the body text on every palette but a dim one-hue one. Where even that
+ink misses 4.5:1 on the tint (4.4:1 in a red night already at full brightness), the tint is made fainter until it reads.
+
+**Fix, in a 14.7 patch: a `BusyButton`'s words can be read in every palette.** While it worked its label was in the dim ink, 1.6
+to 3.4:1 on the button in the red night palettes, and the done label's Success was 4.3:1 in a light one. Each is moved toward the
+control ink only as far as 4.5:1 needs, as the destroying button's Error always was; where it was read before, nothing changed.
+The Stop square is moved the same way where it misses 3:1, and only until it reaches that, as on a Standard button restyled with a fill of the other lightness
+(about 1.25:1 on a white one in a dark palette).
+
+**Fix, in a 14.7 patch: the words of a locked `Segmented` can be read.** Its two greys were as low as 1.1:1. Every locked
+word now reads 3:1 or more on what it stands on: an unchosen one in its own ink dimmed toward the track, the chosen one in
+the dim ink, or in the control ink where the dim one falls short on the pill. A dark one-hue palette rings the locked chosen
+segment as it rings the live one.
+
+**Fix, in a 14.7 patch: disabled controls can be read in the red night themes.** The ink a disabled Standard or Subtle
+button, chip, split button, tile and labelled switch stated was the palette's dim one, 1.6:1 to 2.3:1 there. Where it misses
+3:1 on the fill, it is now the control ink dimmed toward that fill. Other palettes are unchanged.
+
+**Fix, in a 14.7 patch: a disabled accent button can be read.** The ink it stated was the palette's dim one, made for a panel:
+on the accent it was between 1.0:1 and 2.3:1 in five of the six test palettes, so a disabled primary button was a coloured
+bar with nothing on it. It now takes the ink a disabled `Lit` pill has, dimmer than the button's own and at least 3:1 on the
+fill. A chip, a tile and a split button that are on need nothing: disabled, they drop the accent.
+
+**Fix, in a 14.7 patch: a finished tree is let go, and with it its renderer.** What the engine works out about a node (its last
+measures, whether they may be kept, what it holds) was kept in static tables that named the node, for up to twenty seconds past its
+last read, or until its host drew again. With a tree they held all its handlers capture and the renderer that had measured it: a
+program that draws one window after another held 75 finished pictures at once (389 MB). The facts are now on the node itself and go
+with it, and a kept measure names its renderer by an identity instead of holding it. Laying out is faster too, with no table to
+lock: a tree of 3,500 nodes built anew each frame takes 7.3 ms where it took 10.6, a kept one 0.35 where it took 0.65, and 7 MB stay
+held afterwards where 55 did. Nothing public changes, and a measured node still equals its unmeasured twin.
+
+## 14.6
+
+Additive: a new type, and an init-only property on a class.
+
+- `DragCapture.OnCancel` (init-only, so the two-argument constructor keeps its identity), `CanCancel` and `Cancel()`:
+  a drag in flight can be called off. `InputRouter` cancels a cancellable capture on Escape ahead of popovers and modals
+  and swallows the release of that drag's button, so it reaches neither the capture nor `Unhandled`. A capture without
+  `OnCancel` routes as before. The swallow ends with that button's next press or release (a press of another button
+  keeps it), and the OS auto-repeat of the cancelling Escape is swallowed too, so holding Escape does not also close
+  the popover or modal the drag sat in.
+- `RowDrag.Begin` and `RowDrag.EdgeStep`, lifted from pilot's `Pilot.Ui.RowDrag` (DIR.Lib#443). `Begin` lifts a row on a
+  left press (when allowed) and returns a `DragCapture` for the moves and the drop, with an optional cancel that rides
+  `OnCancel`; `EdgeStep` gives -1, 0 or +1 for a pointer near a scroll viewport's top or bottom edge, driven by the
+  moves with no timer.
+- Consumer note: pilot deletes its own `Pilot.Ui.RowDrag` when it pins 14.6, since inside namespace `Pilot.Ui` its copy
+  shadows `DIR.Lib.RowDrag` without a compile error.
+
+## 14.5
+
+Dependencies only. SharpAstro.Fonts 3.2 (and Fonts.Shaping, which ships the same number), whose `SmoothRasterizer` is an
+adapter over SharpAstro.Raster's `PolygonRasterizer` (SharpAstro/Fonts.Lib#54), and the Codecs packages at 4.7, which that
+needs.
+
+- Text, colour glyphs and icons are drawn by the sweep the vector pages use. Glyph bitmaps keep their size and placement;
+  Fonts.Lib measured 8 of 654,468 covered pixels one level off over 3,014 glyphs, and none more. Glyph rasterization takes
+  0.92 of the old time at 12 px per em and 0.66 at 96.
+- **The Codecs floor rises to 4.7** (SharpAstro.Raster, Png, Svg). A consumer that pins any of them below 4.7 raises the pin
+  in the same change as this bump, or restore fails on a package downgrade (NU1605 for a direct pin, NU1109 under
+  transitive pinning).
+
+## 14.4
+
+Additive. A symbol that a bold or mono face lacks (pause, hourglass, raised hand under DejaVu Sans Bold) is drawn from
+the face that has it instead of as nothing (DIR.Lib#440, pilot PIL1966 R1.2).
+
+- `FontFallbackResolver.ForFace(path)`: the resolver for runs in another face (that face, then the regular face, then the
+  fallbacks), cached per path and idempotent.
+- A bold or mono run is measured (`PixelMeasureContext`), fitted (`TextFit`), drawn (layout painter) and underlined through
+  `Fallback.ForFace(runPath)`, so the arranged rect holds what is drawn. A regular-face run is unchanged.
+- A hand-placed run in another face (`DrawText`, `DrawSelectableText`, `FitFontSize(text, fontPath, ...)`) keeps that face
+  as its primary.
+- The hover underline follows a resolver split, so it is as wide as the drawn runs.
+- Not changed: the width helpers `MeasureWithEmoji`, `MeasureButtonWidth` and `MeasureValueColumnWidth` still measure a
+  resolver-split run in one face, for regular and bold alike.
+
+## 14.3
+
+**A palette carries its colour glyph tint, and one call hands it to a renderer** (SharpAstro/.github#35). Additive.
+
+- `UiPalette.ColorGlyphTint` (`GlyphTint?`, null by default): the two colours a palette of one hue (a night view) redraws colour
+  emoji between. A light or dark palette leaves it null and emoji keep their own colours.
+- `Renderer.UsePalette(UiPalette)`: sets `ColorGlyphTint` from the palette. It is the one line an app writes where it picks the
+  palette of a frame, so the tint is declared once, in the palette, and no app wires it itself. pilot set its night tint in its own
+  code in 14.1's first consumer (SharpAstro/pilot#1997); pilot (SharpAstro/pilot#2001) and tianwen (SharpAstro/tianwen#2848) move
+  to this. Nothing changes for a palette that states no tint.
+
+## 14.2
+
+**One line and one ellipse outline: `Renderer`'s defaults draw through SharpAstro.Raster's `ShapeSpans`, and the CPU
+renderer's ellipses take Raster 4.4's pixel-centre rule.** No API change; ellipse pixels move.
+
+- `Renderer.DrawLine` and `Renderer.DrawEllipse(in RectInt, ...)`, the defaults a backend gets when it only fills
+  rectangles, cut the shape with `ShapeSpans.Line` and `ShapeSpans.EllipseOutline` (SharpAstro.Raster 4.4) and fill
+  each span through `FillRectangle`. They held their own copy of the same code (the line, the midpoint outline and the
+  scanline ring, 270 lines), which `RgbaImage` already had; now a rectangles-only backend draws `RgbaImage`'s pixels
+  by construction (`RendererDefaultsTests`, on a plain, a clipped and a quarter-turned image). Lines draw as before.
+- Raster 4.4 draws an ellipse by one rule: a pixel is in the ellipse inscribed in the box when its centre is, and an
+  outline of stroke w is the ellipse grown by w/2 less the one shrunk by w/2. The code DIR.Lib had (and Raster took
+  over unchanged) was half a pixel off: a fill sat half a pixel right, a 1 px outline reached a column and a row past
+  an even box and drew eight pixels twice, a ring was lopsided on an odd box and an odd stroke a pixel thin. So
+  `RgbaImageRenderer.FillEllipse` and `DrawEllipse`, `PixelWidgetBase.FillCircle` and its kin on the CPU, and the
+  slider's round thumb draw a little differently, and a consumer's CPU captures of them move. GPU backends draw their
+  ellipses themselves and do not move.
+- Pins: `SharpAstro.Raster`, `.Svg` and `.Png` 4.4 (one Codecs minor; Svg and Png did not change).
+- CI keeps the pictures of mismatched reference images (`**/*.actual.png`, artifact `baseline-actuals`), so a change
+  that moves pixels on purpose is looked at and re-taken from CI's own pictures. Most baseline tests write the
+  `.actual.png`; five baseline helpers only assert (RemovableChipTests, HtmlFixtureTests, PrototypeShowcaseTests,
+  SegmentedWrapTests, VectorIconRenderTests), as does the byte pin
+  `PrototypeImageTests.TheCommittedFixturesAreWhatTheGeneratorMakes`, and they leave nothing for the artifact.
+
 ## 14.1
 
 **`Renderer.ColorGlyphTint`: a colour glyph redrawn in a palette of one hue** (SharpAstro/.github#33), for a night view in

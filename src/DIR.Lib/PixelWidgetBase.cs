@@ -836,11 +836,7 @@ namespace DIR.Lib
         /// </para>
         /// </remarks>
         protected static RGBAColor32 DimTowards(RGBAColor32 color, RGBAColor32 background)
-            => new(
-                (byte)((color.Red + background.Red) / 2),
-                (byte)((color.Green + background.Green) / 2),
-                (byte)((color.Blue + background.Blue) / 2),
-                color.Alpha);
+            => TextInputColors.HalfWay(color, background);
 
         /// <summary>
         /// Registers a text input field — renders it and registers the clickable region.
@@ -875,6 +871,32 @@ namespace DIR.Lib
         }
 
         /// <summary>
+        /// A field inside a disabled node (<see cref="Layout.Node.DisabledReason"/>): drawn at rest, and registered as
+        /// no field at all. A press, Tab, a shortcut and <see cref="Layout.Content.TextInput.FocusOnOpen"/> all find a
+        /// field through its <see cref="HitResult.TextInputHit"/>, so without one none of them can give it the
+        /// keyboard, and a field that had the keyboard when it was disabled is blurred after the frame
+        /// (<see cref="TextInputFocus.BlurIfUnpainted"/>). Its rect still swallows a press, as every disabled hit does.
+        /// </summary>
+        /// <param name="colors">The field's colours, already dimmed.</param>
+        /// <param name="says">What hovering the field's node says: its own tooltip or disabled reason, else that of
+        /// the nearest node it stands in that states one. This rect lies over the
+        /// node's, so a value too long for the box, which is given whole on hover, is given with this on the line under
+        /// it.</param>
+        private void RenderDisabledTextInput(TextInputState state, RectF32 rect, string fontPath, float fontSize,
+            TextInputColors colors, float leadingRoom, string? says)
+        {
+            var (x, y, width, height) = PixelBoxOf(rect.X, rect.Y, rect.Width, rect.Height);
+            TextInputRenderer.Render(Renderer, state, x, y, width, height, fontPath, fontSize,
+                caretVisible: false, colors, FontFallback, leadingRoom);
+            RegisterClickable(new ClickableRegion(x, y, width, height, new HitResult.ChromeHit(), null, null)
+            {
+                Tooltip = state.IdleCutText is not { } whole ? null : says is null ? whole : $"{whole}\n{says}",
+                IsDisabled = true,
+                DisabledField = state,
+            });
+        }
+
+        /// <summary>
         /// Registers a multi-line editor -- renders it through <see cref="TextEditorRenderer"/> and registers its
         /// <see cref="HitResult.TextEditorHit"/>, with the wheel controller while the text overflows the box.
         /// </summary>
@@ -892,23 +914,43 @@ namespace DIR.Lib
                 Ui.CaretRect = caret;
             }
 
-            // The wheel belongs to the editor only while there is something to scroll: a box that fits leaves it to
-            // the pane behind it. Bound over the whole box, which is what the controller tests the pointer against,
-            // so the content it is told about carries the two paddings: its furthest offset is then the text's.
-            var vp = (int)TextEditorRenderer.VerticalPadding(fontSize);
-            ListScrollController? wheel = null;
-            if (state.VisualLayout is { } layout && layout.ContentHeight > height - vp * 2 + 1f)
-            {
-                wheel = state.BindWheel(new RectF32(x, y, width, height), layout.ContentHeight + vp * 2, lineHeight, scale);
-            }
-
             RegisterClickable(new ClickableRegion(x, y, width, height,
                 new HitResult.TextEditorHit(state, new TextEditorGeometry(x, y, fontPath, fontSize)),
                 null, CursorKind.Text)
             {
                 FocusOnOpen = focusOnOpen,
-                Scroll = wheel,
+                Scroll = EditorWheel(state, x, y, width, height, fontSize, lineHeight, scale),
             });
+        }
+
+        /// <summary>
+        /// An editor inside a disabled node: as <see cref="RenderDisabledTextInput"/>, no field to the router. The
+        /// wheel still turns a text longer than its box, since that is how the rest of it is read.
+        /// </summary>
+        private void RenderDisabledTextEditor(TextEditorState state, int x, int y, int width, int height, string fontPath,
+            float fontSize, float lineHeight, DesignScale scale, TextInputColors colors)
+        {
+            TextEditorRenderer.Render(Renderer, state, x, y, width, height, fontPath, fontSize, lineHeight,
+                caretVisible: false, colors, FontFallback);
+            RegisterClickable(new ClickableRegion(x, y, width, height, new HitResult.ChromeHit(), null, null)
+            {
+                IsDisabled = true,
+                DisabledField = state,
+                Scroll = EditorWheel(state, x, y, width, height, fontSize, lineHeight, scale),
+            });
+        }
+
+        /// <summary>The wheel controller of an editor just drawn, or null while its text fits.</summary>
+        private static ListScrollController? EditorWheel(TextEditorState state, int x, int y, int width, int height,
+            float fontSize, float lineHeight, DesignScale scale)
+        {
+            // The wheel belongs to the editor only while there is something to scroll: a box that fits leaves it to
+            // the pane behind it. Bound over the whole box, which is what the controller tests the pointer against,
+            // so the content it is told about carries the two paddings: its furthest offset is then the text's.
+            var vp = (int)TextEditorRenderer.VerticalPadding(fontSize);
+            return state.VisualLayout is { } layout && layout.ContentHeight > height - vp * 2 + 1f
+                ? state.BindWheel(new RectF32(x, y, width, height), layout.ContentHeight + vp * 2, lineHeight, scale)
+                : null;
         }
 
         /// <summary>
@@ -939,15 +981,15 @@ namespace DIR.Lib
         /// Arranged-rect overload of
         /// <see cref="RenderTextInput(TextInputState,int,int,int,int,string,float,TextInputColors?,float,bool)"/> for layout-driven
         /// callers that hold a float <see cref="RectF32"/> (a Fill leaf's arranged bounds) rather than
-        /// integer pixel positions. Rounds to whole pixels once here -- the text-input renderer is
+        /// integer pixel positions. Goes to whole pixels once here -- the text-input renderer is
         /// integer-grid (RectInt) internally -- so call sites stop repeating the four-way (int) cast.
         /// </summary>
         protected void RenderTextInput(TextInputState state, RectF32 rect, string fontPath, float fontSize,
-            TextInputColors? colors = null, float leadingRoom = 0f, bool focusOnOpen = false) =>
-            RenderTextInput(state,
-                (int)MathF.Round(rect.X), (int)MathF.Round(rect.Y),
-                (int)MathF.Round(rect.Width), (int)MathF.Round(rect.Height),
-                fontPath, fontSize, colors, leadingRoom, focusOnOpen);
+            TextInputColors? colors = null, float leadingRoom = 0f, bool focusOnOpen = false)
+        {
+            var (x, y, width, height) = PixelBoxOf(rect.X, rect.Y, rect.Width, rect.Height);
+            RenderTextInput(state, x, y, width, height, fontPath, fontSize, colors, leadingRoom, focusOnOpen);
+        }
 
         // -------------------------------------------------------------------------------------------------
         // TrackSlider -- the one horizontal press/drag/release track (WB / wavelet / scrub / ...).
@@ -1389,7 +1431,7 @@ namespace DIR.Lib
             // node pops every entry at or below its own depth (those belong to a sibling subtree), so the top
             // is always the nearest enclosing link. Console.Lib's CellLayout resolves it identically -- the
             // two painters have to agree, or the same tree means different things per surface.
-            // The four depth stacks below come from scratch this widget keeps between paints: they were four
+            // The depth stacks below come from scratch this widget keeps between paints: they were four
             // stacks allocated per PaintLayout, and a widget paints its layout every frame (traced 2026-11-26: 0.8 MB
             // in 26 s of the PDF viewer's tab bar alone). Taken off the widget while in use, so a paint nested in
             // this one (a fill callback painting a layout) gets stacks of its own rather than these.
@@ -1407,6 +1449,11 @@ namespace DIR.Lib
             // with a hit, a hover background or a selection. LayoutDamage resolves it identically.
             var rowScopes = scratch.RowScopes;
 
+            // What a hover over the enclosing nodes says (tooltip, else disabled reason), by depth, for a disabled
+            // field's own region. Not read off the captured list: every PaintLayout of a frame appends to it, a nested
+            // one's nodes starting again at depth 0.
+            var hoverTexts = scratch.HoverTexts;
+
             // A hover-revealed node that is hidden this frame: its whole subtree is stepped over, as a closed
             // popover's is (the room stays reserved, nothing is painted, captured or registered). -1 is "none".
             var hiddenDepth = -1;
@@ -1416,6 +1463,11 @@ namespace DIR.Lib
             // is what a caller means by it: a row declared unavailable whose label stayed bright would be
             // a row that looks pressable and is not. -1 is "nothing disabled here".
             var disabledDepth = -1;
+
+            // The nearest enclosing control that is disabled in an ink of its own (Node.DisabledInkStated), by depth too: what
+            // it holds is painted in the colours it carries, whatever else around it is disabled. -1 is "none here".
+            var statedInkDepth = -1;
+
             var backgrounds = scratch.Backgrounds;
 
             // A CLOSED popover's whole subtree is skipped, resolved by depth exactly as disabling is: the
@@ -1480,6 +1532,11 @@ namespace DIR.Lib
                     rowScopes.Pop();
                 }
 
+                while (hoverTexts.Count > 0 && hoverTexts.Peek().Depth >= arrangedNode.Depth)
+                {
+                    hoverTexts.Pop();
+                }
+
                 while (scrolls.Count > 0 && scrolls.Peek().Depth >= arrangedNode.Depth)
                 {
                     // The bar over the rows, inside the viewport it belongs to, then the clip released.
@@ -1510,6 +1567,16 @@ namespace DIR.Lib
                         disabledDepth = arrangedNode.Depth;
                     }
 
+                    if (statedInkDepth >= 0 && arrangedNode.Depth <= statedInkDepth)
+                    {
+                        statedInkDepth = -1;
+                    }
+
+                    if (node.DisabledInkStated && statedInkDepth < 0)
+                    {
+                        statedInkDepth = arrangedNode.Depth;
+                    }
+
                     if (node.Hit is HitResult.ListItemHit clipped
                         && !(closedPopoverDepth >= 0 && closedPopoverDepth < arrangedNode.Depth))
                     {
@@ -1528,6 +1595,11 @@ namespace DIR.Lib
                 if (disabledDepth >= 0 && arrangedNode.Depth <= disabledDepth)
                 {
                     disabledDepth = -1;
+                }
+
+                if (statedInkDepth >= 0 && arrangedNode.Depth <= statedInkDepth)
+                {
+                    statedInkDepth = -1;
                 }
 
                 if (closedPopoverDepth >= 0 && arrangedNode.Depth <= closedPopoverDepth)
@@ -1637,7 +1709,11 @@ namespace DIR.Lib
                 // panel nobody can see, which is the one thing matching against the painted tree exists to
                 // prevent. It also gives damage-based repaint the transition it was missing, an opening
                 // popover being nodes that appear rather than nodes whose signature never changed.
-                captured.Add(arrangedNode);
+                //
+                // With whether it is disabled, its own reason or one it stands in, which nobody reading the flat list
+                // afterwards can tell from the node alone. The marker of an enclosing one is already retired above
+                // where this node is past it; the node's own is set below.
+                captured.Add(disabledDepth >= 0 || node.IsDisabled ? arrangedNode with { IsDisabled = true } : arrangedNode);
 
                 // The node's place in the cycle's paint order, which a surface painted after it is compared against
                 // (WindowUiSettings.IsCoveredBySurface), and the surface's own note when it is one.
@@ -1676,12 +1752,23 @@ namespace DIR.Lib
                     hitScopes.Push((arrangedNode.Depth, bounds));
                 }
 
+                if ((node.Tooltip ?? node.DisabledReason) is { } says)
+                {
+                    hoverTexts.Push((arrangedNode.Depth, says));
+                }
+
                 if (node.IsDisabled && disabledDepth < 0)
                 {
                     disabledDepth = arrangedNode.Depth;
                 }
 
+                if (node.DisabledInkStated && statedInkDepth < 0)
+                {
+                    statedInkDepth = arrangedNode.Depth;
+                }
+
                 var disabled = disabledDepth >= 0;
+                var dims = disabled && statedInkDepth < 0;
 
                 // A switch's knob that has just changed side is drawn part way between the two: the arrangement put it at
                 // its final side, the opposite side is the mirror of that about the track's centre, and the window's
@@ -1745,13 +1832,21 @@ namespace DIR.Lib
                     backgrounds.Push((arrangedNode.Depth, bg));
                 }
 
+                // A Box's own colour fills the node as the background does, so it goes on here, over the background and
+                // under the border. Painted among the contents below it covered the border its own node declares, and
+                // nothing said so: an off switch in a light palette had no outline, a prototype's missing picture no frame.
+                if (node is Layout.Node.Leaf { Content: Layout.Content.Box { Color.Alpha: > 0 } box })
+                {
+                    FillRect(bounds.X, bounds.Y, bounds.Width, bounds.Height, box.Color, fillRadius);
+                }
+
                 // The border strokes over the background, in the width the engine reserved (through the same
                 // MapExtent mapping, so stroke and reservation agree to the pixel). Hover, focus and disabled
                 // never change it. A transparent colour reserves room and paints nothing. A border the arrangement gave
                 // back to the children (a cell grid's one-row ring, never a pixel context) is not drawn.
                 if (node.BorderStyle is { Color.Alpha: > 0 } border && !arrangedNode.BorderDropped)
                 {
-                    var inset = Layout.Engine.BorderInsets(ctx, node);
+                    var inset = Layout.Engine.StrokeInsets(ctx, node);
                     var strokeWidth = (int)MathF.Round(MathF.Max(MathF.Max(inset.Left, inset.Right), MathF.Max(inset.Top, inset.Bottom)));
                     if (strokeWidth > 0 && bounds.Width > 0 && bounds.Height > 0)
                     {
@@ -1980,11 +2075,11 @@ namespace DIR.Lib
                             // the run knows which half of itself carries the meaning, which is why the
                             // policy travels with the run rather than living here.
                             //
-                            // The run's own face and weight, resolved by the context that measured it. A run in
-                            // another face than the regular one is fitted and drawn with that face alone: the
-                            // fallback chain is built around the regular face, as the measure already assumed.
+                            // The run's own face and weight, resolved by the context that measured it. The resolver is
+                            // the one for that face (ForFace: the face, then the regular face, then the fallbacks), as
+                            // the measure uses, so a symbol the bold or mono face lacks is drawn from the face that has it.
                             var runPath = ctx.ResolveFontPath(text.Face, text.Weight);
-                            var runFallback = ReferenceEquals(runPath, fp) ? ctx.Fallback : null;
+                            var runFallback = ctx.Fallback?.ForFace(runPath);
                             // ONE emoji face for the fit, the draw and the underline: the one the context measured
                             // with, else the widget's own (a context built by hand without one still draws its emoji).
                             var runEmoji = ctx.StatedEmojiFontPath ?? EmojiFontPath;
@@ -2012,7 +2107,7 @@ namespace DIR.Lib
                             // starts landing in the host's selection layer. A selectable run that is not
                             // also a link goes out with a null Href, which is a plain span rather than an
                             // anchor -- the two declarations compose, and neither implies the other.
-                            var runColor = disabled ? DimTowards(text.Color, behind) : text.Color;
+                            var runColor = dims ? DimTowards(text.Color, behind) : text.Color;
                             if (fitted is null)
                             {
                                 // Nothing drawn, and no span for a DOM host either.
@@ -2037,11 +2132,11 @@ namespace DIR.Lib
                                     openPopoverDepth >= 0, paintOrder))
                             {
                                 // The runs as drawn: the width from the same split DrawText uses, the height of the text face's line.
+                                // Resolver split first, then EmojiRuns, then one face: the order TextFit.Measure uses.
                                 var run = Renderer.MeasureText(value.AsSpan(), runPath, fontSize);
-                                if (runEmoji is { } underlineEmoji && EmojiRuns.Applies(underlineEmoji, runPath, value)
-                                    && (runFallback is null || runFallback.PrimaryCoversAll(value)))
+                                if (runFallback is not null || runEmoji is not null)
                                 {
-                                    run = (EmojiRuns.Measure(Renderer, value, runPath, underlineEmoji, fontSize), run.Height);
+                                    run = (TextFit.Measure(Renderer, value.AsSpan(), runPath, runFallback, runEmoji, fontSize), run.Height);
                                 }
                                 var runW = MathF.Min(run.Width, bounds.Width);
                                 var runX = text.HAlign switch
@@ -2060,9 +2155,6 @@ namespace DIR.Lib
                                 FillRect(runX, MathF.Min(runTop + run.Height - rule, bounds.Y + bounds.Height - rule),
                                     runW, rule, text.Color);
                             }
-                            break;
-                        case Layout.Content.Box box when box.Color.Alpha > 0:
-                            FillRect(bounds.X, bounds.Y, bounds.Width, bounds.Height, box.Color, radius);
                             break;
                         case Layout.Content.Image picture when bounds.Width > 0f && bounds.Height > 0f:
                         {
@@ -2118,7 +2210,7 @@ namespace DIR.Lib
                                     bounds.X + (bounds.Width - iconSide) / 2f,
                                     bounds.Y + (bounds.Height - iconSide) / 2f,
                                     iconSide, iconSide),
-                                disabled ? DimTowards(icon.Color, behind) : icon.Color);
+                                dims ? DimTowards(icon.Color, behind) : icon.Color);
                             break;
                         case Layout.Content.TextInput field:
                             // RenderTextInput both draws AND registers the TextInputHit + I-beam, which is
@@ -2132,13 +2224,28 @@ namespace DIR.Lib
                             // handler must not swallow a click meant to focus the field inside it.
                             var fieldPx = field.FontSize * ctx.FontScale;
                             var lead = TextInputRenderer.LeadingRoom(fieldPx, field.LeadingIcon is not null);
-                            // FocusOnOpen only travels: the painter reports the request on the region and
-                            // takes no focus of its own. Acting on it here would fire once per frame and
-                            // from inside a paint, where "is the field that has the keyboard still on
-                            // screen" cannot be answered yet -- the rest of the frame has not been drawn.
-                            RenderTextInput(field.State,
-                                new RectF32(bounds.X, bounds.Y, bounds.Width, bounds.Height),
-                                fp, fieldPx, field.Colors, lead, field.FocusOnOpen);
+                            // The pixels the box is drawn on, for the box and for the mark inside it: a mark seated on the
+                            // arranged floats moved by a pixel in its own field between two pixels.
+                            var fieldBox = PixelBoxOf(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+                            var fieldRect = new RectF32(fieldBox.X, fieldBox.Y, fieldBox.Width, fieldBox.Height);
+                            var fieldColors = field.Colors ?? TextInputRenderer.Colors;
+                            if (disabled)
+                            {
+                                // Dimmed as the label beside it is, and not a field: one that kept its hit took
+                                // the press, the Tab and the typing of a form that says it is not to be used.
+                                fieldColors = fieldColors.DisabledOver(behind);
+                                RenderDisabledTextInput(field.State, fieldRect, fp, fieldPx, fieldColors, lead,
+                                    hoverTexts.Count > 0 ? hoverTexts.Peek().Text : null);
+                            }
+                            else
+                            {
+                                // FocusOnOpen only travels: the painter reports the request on the region and
+                                // takes no focus of its own. Acting on it here would fire once per frame and
+                                // from inside a paint, where "is the field that has the keyboard still on
+                                // screen" cannot be answered yet -- the rest of the frame has not been drawn.
+                                RenderTextInput(field.State, fieldRect, fp, fieldPx, fieldColors, lead, field.FocusOnOpen);
+                            }
+
                             // Drawn HERE rather than inside TextInputRenderer, which is static and has no
                             // icon drawing of its own: the renderer only has to leave the room, and the
                             // widget that owns DrawLayoutIcon fills it. Seated at the field's side padding,
@@ -2149,10 +2256,10 @@ namespace DIR.Lib
                                 var markSide = TextInputRenderer.LeadingIconSize(fieldPx);
                                 DrawLayoutIcon(leadingKind,
                                     new RectF32(
-                                        bounds.X + TextInputRenderer.HorizontalPadding(fieldPx),
-                                        bounds.Y + (bounds.Height - markSide) / 2f,
+                                        fieldBox.X + TextInputRenderer.HorizontalPadding(fieldPx),
+                                        fieldBox.Y + (fieldBox.Height - markSide) / 2f,
                                         markSide, markSide),
-                                    (field.Colors ?? TextInputRenderer.Colors).Placeholder);
+                                    fieldColors.Placeholder);
                             }
 
                             break;
@@ -2162,9 +2269,16 @@ namespace DIR.Lib
                             // the same context, so the rows painted are the rows the height was sized for.
                             var editorPx = editor.FontSize * ctx.FontScale;
                             var editorLine = ctx.MeasureText("Ag".AsSpan(), editor.FontSize).Height;
-                            RenderTextEditor(editor.State,
-                                (int)MathF.Round(bounds.X), (int)MathF.Round(bounds.Y),
-                                (int)MathF.Round(bounds.Width), (int)MathF.Round(bounds.Height),
+                            var editorBox = PixelBoxOf(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+                            if (disabled)
+                            {
+                                RenderDisabledTextEditor(editor.State, editorBox.X, editorBox.Y, editorBox.Width, editorBox.Height,
+                                    fp, editorPx, editorLine, ctx.Scale,
+                                    (editor.Colors ?? TextInputRenderer.Colors).DisabledOver(behind));
+                                break;
+                            }
+
+                            RenderTextEditor(editor.State, editorBox.X, editorBox.Y, editorBox.Width, editorBox.Height,
                                 fp, editorPx, editorLine, ctx.Scale, editor.Colors, editor.FocusOnOpen);
                             break;
                         case Layout.Content.Slider slider:
@@ -2237,6 +2351,7 @@ namespace DIR.Lib
             public readonly Stack<(int Depth, Rect<float> Bounds)> HitScopes = new();
             public readonly Stack<(int Depth, Rect<float> Bounds, bool Selected, int Order)> RowScopes = new();
             public readonly Stack<(int Depth, RGBAColor32 Color)> Backgrounds = new();
+            public readonly Stack<(int Depth, string Text)> HoverTexts = new();
             public readonly Stack<(int Depth, ListScrollController Scroll, RectF32 Clip)> Scrolls = new();
 
             public void Clear()
@@ -2245,6 +2360,7 @@ namespace DIR.Lib
                 HitScopes.Clear();
                 RowScopes.Clear();
                 Backgrounds.Clear();
+                HoverTexts.Clear();
                 Scrolls.Clear();
             }
         }
@@ -2331,6 +2447,19 @@ namespace DIR.Lib
         /// </summary>
         protected void PushClip(float x, float y, float w, float h)
             => Renderer.PushClip(new RectInt(new PointInt((int)(x + w), (int)(y + h)), new PointInt((int)x, (int)y)));
+
+        /// <summary>
+        /// The whole pixels a field or an editor arranged at this rect is drawn on: each edge cut down to its pixel, as
+        /// <see cref="FillRect(float, float, float, float, RGBAColor32, float)"/>, a border and a clip take theirs, so it stands
+        /// exactly on its row's ground.
+        /// </summary>
+        /// <remarks>
+        /// Its corner and its size were rounded instead, each on its own. In a row from 484.6 to 510.6 the ground goes from 484 up to
+        /// 510 and the field went from 485 up to 511: a pixel under its row, with its lower edge on the next row's first line, whose
+        /// ground then covered it.
+        /// </remarks>
+        private static (int X, int Y, int Width, int Height) PixelBoxOf(float x, float y, float w, float h)
+            => ((int)x, (int)y, (int)(x + w) - (int)x, (int)(y + h) - (int)y);
 
         /// <summary>Restores the enclosing clip, or the whole surface at the outermost level. Throws
         /// when nothing is pushed — see <see cref="Renderer{TSurface}.PopClip"/>.</summary>
@@ -2472,6 +2601,10 @@ namespace DIR.Lib
             float fontSize, RGBAColor32 color, TextAlign horizAlign, TextAlign vertAlign)
         {
             if (string.IsNullOrEmpty(fontPath)) return;
+
+            // The resolver for this run's face (idempotent), so a hand-placed run in a bold or mono face keeps that face
+            // as its primary, as the measure (TextFit.Measure) assumes.
+            fallback = fallback?.ForFace(fontPath);
 
             // A run draws with exactly one font, so any string whose glyphs don't all live in one face has
             // to be split. The general form is coverage-driven: ask the resolver which font covers each

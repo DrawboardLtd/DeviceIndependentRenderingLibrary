@@ -148,7 +148,8 @@ public sealed class PixelMeasureContext<TSurface>(Renderer<TSurface> renderer, s
 
     /// <summary>
     /// As <see cref="MeasureText(ReadOnlySpan{char}, float)"/>, in the face and weight the run will be drawn with. A run in
-    /// a face other than the regular one is measured against that face alone (no fallback runs), as it is drawn.
+    /// a face other than the regular one is split through the resolver for that face (<c>ForFace</c>: that face, the
+    /// regular face, then the fallbacks), as it is drawn.
     /// </summary>
     public Layout.Size<float> MeasureText(ReadOnlySpan<char> text, float fontSize, Layout.TextFace face, Layout.TextWeight weight)
         => MeasureCore(text, fontSize, face, weight, splitEmoji: true);
@@ -176,7 +177,9 @@ public sealed class PixelMeasureContext<TSurface>(Renderer<TSurface> renderer, s
 
         // Only split when the primary can't draw the whole run — PrimaryCoversAll is
         // allocation-free and true for essentially all chrome, so the common path is unchanged.
-        if (Fallback is { } fallback && ReferenceEquals(runPath, fontPath) && !fallback.PrimaryCoversAll(text))
+        // The resolver for this run's face (the resolver itself for the regular face), so a symbol a bold or mono face
+        // lacks is measured in the face that has it.
+        if (Fallback?.ForFace(runPath) is { } fallback && !fallback.PrimaryCoversAll(text))
         {
             var runs = _runs ??= [];
             fallback.CoverageRuns(text, runs);
@@ -228,14 +231,13 @@ public sealed class PixelMeasureContext<TSurface>(Renderer<TSurface> renderer, s
 
     /// <summary>
     /// Everything <see cref="MeasureText(ReadOnlySpan{char}, float)"/> and the <c>ToSurface</c> family read, as one value-equal key: the renderer
-    /// instance, the font, both scales, the line-height factor, the fallback chain and the STATED emoji face (the one derived from the chain follows the chain, and measures nothing of its own). A context made
+    /// instance (by its identity), the font, both scales, the line-height factor, the fallback chain and the STATED emoji face (the one derived from the chain follows the chain, and measures nothing of its own). A context made
     /// afresh each frame over the same inputs has an equal key, so a pure subtree's measure survives the frame.
     /// The fallback resolver and renderer count by reference, so a resolver whose coverage changes in place must be
     /// replaced, not mutated.
-    /// The key holds the renderer and the fallback resolver by STRONG reference, and a cached node's slots hold the key, so a long-lived
-    /// node keeps a replaced renderer and its font data alive until the node itself is collected or its four slots are overwritten.
-    /// A weak identity was not taken: the key must compare equal for the same live renderer without reflection, and a host
-    /// that swaps renderers drops its trees with them.
+    /// The renderer is named by its <see cref="Renderer{TSurface}.MeasureIdentity"/>, never held: a node keeps the keys of its last measures,
+    /// so one a host keeps for long would otherwise keep every renderer it was measured with, picture and glyph cache included.
+    /// The fallback resolver is held by STRONG reference until the node itself is collected or its four slots are overwritten.
     /// </summary>
-    public object? MeasureKey => _measureKey ??= (renderer, fontPath, scaleX, scaleY, LineHeightFactor, Fallback, _emojiFontPath, BoldFontPath, MonoFontPath, MonoBoldFontPath);
+    public object? MeasureKey => _measureKey ??= (renderer.MeasureIdentity, fontPath, scaleX, scaleY, LineHeightFactor, Fallback, _emojiFontPath, BoldFontPath, MonoFontPath, MonoBoldFontPath);
 }

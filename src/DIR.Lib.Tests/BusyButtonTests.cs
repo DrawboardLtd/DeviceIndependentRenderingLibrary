@@ -262,6 +262,80 @@ public class BusyButtonTests
         arranged.Any(n => n.Node is Node.Leaf { Content: Content.Icon { Kind: IconKind.Spinner } }).ShouldBeFalse();
     }
 
+    /// <summary>
+    /// A busy, a stopping and a done button's words are read on the button's own fill in every palette. The dim ink was 1.6 to 3.4:1 on it in the red
+    /// night ones, and Success 4.3:1 in a light one.
+    /// </summary>
+    [Fact]
+    public void Every_states_words_read_at_4_5_to_1_on_the_buttons_fill()
+    {
+        (string Name, UiPalette Palette)[] palettes =
+        [
+            ("this class's dark", Palette),
+            ("dark", NotificationsRenderTests.Dark),
+            ("light", NotificationsRenderTests.Light),
+            ("one hue", NotificationsRenderTests.OneHue),
+            ("night", NotificationsRenderTests.Night),
+            ("pilot's night", SegmentedOneHueTests.Night),
+        ];
+        foreach (var (name, palette) in palettes)
+        {
+            var theme = new UiTheme { Palette = palette, Metrics = Theme.Metrics };
+            var fill = theme.Controls.Standard.RestFill.ShouldNotBeNull();
+            foreach (var (state, words) in new[] { (BusyState.Busy, "Solving…"), (BusyState.Stopping, "Cancelling…"), (BusyState.Done("done"), "Solved") })
+            {
+                var ink = InkOf(Arrange(Measured(state, theme, "Solving…", "Solved")), words).ShouldNotBeNull($"{name}: {words}");
+                RGBAColor32.ContrastRatio(ink, fill).ShouldBeGreaterThanOrEqualTo(4.5f, $"{name}: {words} in {ink} on {fill}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// A host may restyle the Standard button with a fill of the other lightness: the words then step toward that button's own ink, not the
+    /// palette's, which would take them into the fill.
+    /// </summary>
+    [Fact]
+    public void Every_states_words_read_on_a_restyled_Standard_button()
+    {
+        var white = new RGBAColor32(0xff, 0xff, 0xff, 0xff);
+        var black = new RGBAColor32(0, 0, 0, 0xff);
+        var theme = Theme with { Controls = Theme.Controls with { Standard = Theme.Controls.Standard with { RestFill = white, Ink = black } } };
+        foreach (var (state, words) in new[] { (BusyState.Busy, "Solving…"), (BusyState.Stopping, "Cancelling…"), (BusyState.Done("done"), "Solved") })
+        {
+            var ink = InkOf(Arrange(Measured(state, theme, "Solving…", "Solved")), words).ShouldNotBeNull(words);
+            RGBAColor32.ContrastRatio(ink, white).ShouldBeGreaterThanOrEqualTo(4.5f, $"{words} in {ink}");
+        }
+    }
+
+    /// <summary>The Stop square is seen on a restyled white button in a dark palette, at rest and under the pointer (it was about 1.25:1).</summary>
+    [Fact]
+    public void The_Stop_square_is_seen_on_a_restyled_Standard_button()
+    {
+        var white = new RGBAColor32(0xff, 0xff, 0xff, 0xff);
+        var black = new RGBAColor32(0, 0, 0, 0xff);
+        var theme = Theme with { Controls = Theme.Controls with { Standard = Theme.Controls.Standard with { RestFill = white, Ink = black } } };
+        var arranged = Arrange(Builder.BusyButton("Plate solve", "Solving…", BusyState.Busy, null, () => { }, () => { }, theme));
+        var square = arranged.Select(n => n.Node).Single(n => n.HitHoverBackground is not null);
+        var hoverFill = Stop(arranged).ShouldNotBeNull().Node.HoverBackground.ShouldNotBeNull();
+
+        RGBAColor32.ContrastRatio(square.Background.ShouldNotBeNull(), white).ShouldBeGreaterThanOrEqualTo(3f);
+        RGBAColor32.ContrastRatio(square.HitHoverBackground.ShouldNotBeNull(), hoverFill).ShouldBeGreaterThanOrEqualTo(3f);
+    }
+
+    /// <summary>A square that misses 3:1 is moved only until it is seen, so it stays the Error colour rather than the 4.5:1 of words.</summary>
+    [Fact]
+    public void The_Stop_square_under_the_pointer_stops_stepping_once_it_is_seen()
+    {
+        var theme = new UiTheme { Palette = NotificationsRenderTests.Dark, Metrics = Theme.Metrics };
+        var arranged = Arrange(Builder.BusyButton("Plate solve", "Solving…", BusyState.Busy, null, () => { }, () => { }, theme));
+        var square = arranged.Select(n => n.Node).Single(n => n.HitHoverBackground is not null);
+        var hoverFill = Stop(arranged).ShouldNotBeNull().Node.HoverBackground.ShouldNotBeNull();
+        var hovered = square.HitHoverBackground.ShouldNotBeNull();
+
+        RGBAColor32.ContrastRatio(theme.Palette.Error, hoverFill).ShouldBeLessThan(3f, "the case: Error alone is not seen here");
+        RGBAColor32.ContrastRatio(hovered, hoverFill).ShouldBeInRange(3f, 4.5f, $"{hovered} on {hoverFill}");
+    }
+
     private static ArrangedNode<float> Arc(List<ArrangedNode<float>> a) => a.Single(n => n.Node is Node.Leaf { Content: Content.Icon { Kind: IconKind.Spinner } });
 
     private static RGBAColor32 InkOfIcon(ArrangedNode<float> icon) => ((Content.Icon)((Node.Leaf)icon.Node).Content).Color;
