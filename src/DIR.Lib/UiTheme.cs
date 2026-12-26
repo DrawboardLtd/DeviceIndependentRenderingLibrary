@@ -331,9 +331,11 @@ public sealed record UiPalette
     }
 
     /// <summary>
-    /// Keyboard focus ring. Distinct from <see cref="Selection"/> because focus and selection can
+    /// What says where the keyboard is: a control's focus ring, and the border and caret of a text field that has it
+    /// (<see cref="TextInputColors.FromPalette"/>). Distinct from <see cref="Selection"/> because focus and selection can
     /// sit on the same row, and a focus ring that matches the selection fill vanishes exactly
-    /// there. Defaults to <see cref="Accent"/>.
+    /// there. Defaults to <see cref="Accent"/>: a palette that shows a choice by an edge in its accent
+    /// (<see cref="Layout.ButtonGroupStyle.SelectedEdge"/>) states its own, or the two look alike.
     /// </summary>
     public RGBAColor32 Focus
     {
@@ -368,6 +370,14 @@ public sealed record UiPalette
         get => _success ?? Accent;
         init => _success = value;
     }
+
+    /// <summary>
+    /// The two colours this palette redraws a colour glyph (an emoji) between, for a palette of one hue such as a night view: its darkest
+    /// and its brightest emoji ink, in the palette's own hue. Null, the default, draws a colour glyph in its own colours, as a light or dark
+    /// palette wants. A renderer takes it with <see cref="Renderer{TSurface}.UsePalette(UiPalette)"/>, so an app states its night colours
+    /// here and wires no tint of its own (SharpAstro/.github#35; the recolour itself is <see cref="GlyphTint"/>, SharpAstro/.github#33).
+    /// </summary>
+    public GlyphTint? ColorGlyphTint { get; init; }
 
     /// <summary>
     /// The ink that reads on <paramref name="fill"/>: <see cref="BodyText"/> or <see cref="ContentBg"/>, whichever has the

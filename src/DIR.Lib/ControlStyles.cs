@@ -81,11 +81,11 @@ public sealed record ButtonStyle
 
     internal const float TintedDisabledMix = 0.45f;
 
-    // A disabled pill is flat and dim, never unreadable: its ink keeps this on the rest fill.
+    // A disabled button is flat and dim, never unreadable: its ink keeps this on the rest fill.
     internal const float TintedDisabledMinContrast = 3f;
 
     /// <summary>
-    /// The disabled ink of a tinted or lit pill: <paramref name="ink"/> moved <see cref="TintedDisabledMix"/> toward
+    /// The disabled ink of a tinted, lit or accent button: <paramref name="ink"/> moved <see cref="TintedDisabledMix"/> toward
     /// <paramref name="fill"/>, then back toward <paramref name="ink"/> in tenths while it reads below 3:1 on the fill, so it stays
     /// dimmer than the rest ink and never vanishes into the fill it is drawn on.
     /// </summary>
@@ -100,6 +100,12 @@ public sealed record ButtonStyle
         }
         return dim;
     }
+
+    // DimText is made for a panel: where it misses 3:1 on the fill a disabled control stands on (the red night palettes), the
+    // control ink dimmed toward that fill takes its place. Everywhere else it is DimText exactly.
+    internal static RGBAColor32 DisabledInkOn(UiPalette p, RGBAColor32 fill)
+        => RGBAColor32.ContrastRatio(p.DimText, fill) >= TintedDisabledMinContrast
+            ? p.DimText : TintedDisabledInk(p.ControlText, fill);
 
     private static float Least(RGBAColor32 ink, RGBAColor32 a, RGBAColor32 b, RGBAColor32 c)
         => MathF.Min(RGBAColor32.ContrastRatio(ink, a), MathF.Min(RGBAColor32.ContrastRatio(ink, b), RGBAColor32.ContrastRatio(ink, c)));
@@ -457,7 +463,8 @@ public sealed record SwitchStyle
             AskingRing = p.Warn,
             EdgeWidth = edgeWidth,
             LabelInk = p.ControlText,
-            DisabledInk = p.DimText,
+            // The knob stands on the off track, the label on the panel, which is the easier of the two.
+            DisabledInk = ButtonStyle.DisabledInkOn(p, offTrack),
         };
     }
 
@@ -764,7 +771,8 @@ public sealed record ControlStyles
                 Radius = metrics.ControlRadius,
                 PaddingX = metrics.Padding,
                 Ink = accentInk,
-                DisabledInk = palette.DimText,
+                // From the ink and the fill it is drawn on: DimText is made for a panel, and on an accent of its own lightness it is not there.
+                DisabledInk = ButtonStyle.TintedDisabledInk(accentInk, palette.Accent),
         };
         var standardStyle = new ButtonStyle
         {
@@ -776,7 +784,7 @@ public sealed record ControlStyles
                 Radius = metrics.ControlRadius,
                 PaddingX = metrics.Padding,
                 Ink = palette.ControlText,
-                DisabledInk = palette.DimText,
+                DisabledInk = ButtonStyle.DisabledInkOn(palette, palette.ControlFill),
         };
         return new ControlStyles
         {
@@ -790,14 +798,18 @@ public sealed record ControlStyles
                 Radius = metrics.ControlRadius,
                 PaddingX = metrics.Padding,
                 Ink = palette.ControlText,
-                DisabledInk = palette.DimText,
+                // No fill of its own: it stands on the panel.
+                DisabledInk = ButtonStyle.DisabledInkOn(palette, palette.PanelBg),
             },
             Hyperlink = new HyperlinkStyle { Color = LinkColor(palette), ArrowGap = metrics.LinkArrowGap },
-            Destructive = standardStyle with { Ink = ErrorInk(palette, standardStyle) },
+            Destructive = standardStyle with
+            {
+                Ink = WordsOn(standardStyle.Ink, palette.Error, standardStyle.RestFill ?? standardStyle.HoverFill, standardStyle.HoverFill, standardStyle.PressedFill),
+            },
             Pass = StatusPill(palette, metrics, palette.Success),
             Pending = StatusPill(palette, metrics, palette.Warn),
             Fail = StatusPill(palette, metrics, palette.Error),
-            Lit = accentStyle with { Radius = metrics.ButtonHeight / 2f, DisabledInk = ButtonStyle.TintedDisabledInk(accentStyle.Ink, accentStyle.RestFill ?? palette.Accent) },
+            Lit = accentStyle with { Radius = metrics.ButtonHeight / 2f },
             Chip = new ChipStyle
             {
                 OnFill = palette.Accent,
@@ -812,7 +824,7 @@ public sealed record ControlStyles
                 EdgeWidth = metrics.ControlEdgeWidth,
                 Radius = metrics.ButtonHeight / 2f,
                 PaddingX = metrics.Padding,
-                DisabledInk = palette.DimText,
+                DisabledInk = standardStyle.DisabledInk,
             },
             SegmentedAccent = SegmentedAccentStyle.For(palette),
             Tile = DeriveTile(accentStyle, standardStyle, TileSideScale, standardStyle.PaddingX / 2f, palette.ControlText),
@@ -910,21 +922,35 @@ public sealed record ControlStyles
         return LeastContrast(c, p) < LinkMinContrast ? p.BodyText : c;
     }
 
-    // Error as the label of a destroying button, when it reaches 4.5:1 on the button's three fills, else stepped towards
-    // BodyText until it does (bounded; BodyText itself is the last resort), as LinkColor does for the accent.
-    private static RGBAColor32 ErrorInk(UiPalette p, ButtonStyle standard)
+    /// <summary>
+    /// A palette colour as the words on a control's <paramref name="fills"/> (Error on a destroying button, Success on a done one, the dim ink on
+    /// a busy one): itself when it reaches 4.5:1 on all of them, else stepped towards <paramref name="toward"/>, the ink of the control those
+    /// fills belong to, until it does (bounded; <paramref name="toward"/> itself is the last resort), as LinkColor does for the accent. The
+    /// control's own ink, not the palette's: a host may restyle the control with a fill of the other lightness.
+    /// </summary>
+    internal static RGBAColor32 WordsOn(RGBAColor32 toward, RGBAColor32 ink, params ReadOnlySpan<RGBAColor32> fills)
+        => StepUntil(toward, ink, LinkMinContrast, fills);
+
+    /// <summary>
+    /// <see cref="WordsOn"/> with the contrast to reach stated: a mark needs less than words do, and stopping where it is seen
+    /// keeps more of its own colour.
+    /// </summary>
+    internal static RGBAColor32 StepUntil(RGBAColor32 toward, RGBAColor32 ink, float minContrast, params ReadOnlySpan<RGBAColor32> fills)
     {
-        var c = p.Error;
-        for (int i = 0; i < LinkMaxSteps && LeastContrast(c, standard) < LinkMinContrast; i++)
+        var c = ink;
+        for (int i = 0; i < LinkMaxSteps && LeastContrast(c, fills) < minContrast; i++)
         {
-            c = RGBAColor32.Mix(c, p.ControlText, LinkStep);
+            c = RGBAColor32.Mix(c, toward, LinkStep);
         }
-        return LeastContrast(c, standard) < LinkMinContrast ? p.ControlText : c;
+        return LeastContrast(c, fills) < minContrast ? toward : c;
     }
 
-    private static float LeastContrast(RGBAColor32 c, ButtonStyle s)
-        => MathF.Min(RGBAColor32.ContrastRatio(c, s.RestFill ?? s.HoverFill),
-            MathF.Min(RGBAColor32.ContrastRatio(c, s.HoverFill), RGBAColor32.ContrastRatio(c, s.PressedFill)));
+    private static float LeastContrast(RGBAColor32 c, ReadOnlySpan<RGBAColor32> fills)
+    {
+        var least = float.MaxValue;
+        foreach (var fill in fills) least = MathF.Min(least, RGBAColor32.ContrastRatio(c, fill));
+        return least;
+    }
 
     private static float LeastContrast(RGBAColor32 c, UiPalette p)
         => MathF.Min(RGBAColor32.ContrastRatio(c, p.PanelBg), RGBAColor32.ContrastRatio(c, p.ContentBg));

@@ -37,6 +37,39 @@ public class ConfirmStripTests
 
     private static readonly UiTheme Dark = new() { Palette = DarkPalette, Metrics = new UiMetrics(14f, 6f, 30f, 24f, 28f) };
 
+    // The roles of tianwen's GuiTheme.NightPalette, the red night the strip is drawn in.
+    private static UiPalette TianWenNight => new()
+    {
+        ContentBg = new(0x00, 0x00, 0x00, 0xff),
+        PanelBg = new(0x0c, 0x04, 0x00, 0xff),
+        HeaderBg = new(0x18, 0x08, 0x00, 0xff),
+        Separator = new(0x2e, 0x12, 0x00, 0xff),
+        SeparatorStrong = new(0x4d, 0x1e, 0x00, 0xff),
+        BodyText = new(0xe0, 0x4a, 0x00, 0xff),
+        DimText = new(0xb8, 0x3c, 0x00, 0xff),
+        Accent = new(0xff, 0x6a, 0x00, 0xff),
+        AccentAlt = new(0xa8, 0x3c, 0x00, 0xff),
+        Selection = new(0x3a, 0x10, 0x00, 0xff),
+        Info = new(0xe0, 0x4a, 0x00, 0xff),
+        Warn = new(0xcc, 0x5c, 0x00, 0xff),
+        Error = new(0xff, 0x15, 0x00, 0xff),
+        ControlFill = new(0x24, 0x0c, 0x00, 0xff),
+        ControlFillHover = new(0x34, 0x12, 0x00, 0xff),
+        ControlFillPressed = new(0x46, 0x18, 0x00, 0xff),
+        ControlEdge = new(0xb8, 0x3c, 0x00, 0xff),
+    };
+
+    private static readonly (string Name, UiPalette Palette)[] Palettes =
+    [
+        ("tianwen's dark", DarkPalette),
+        ("dark", NotificationsRenderTests.Dark),
+        ("light", NotificationsRenderTests.Light),
+        ("one hue", NotificationsRenderTests.OneHue),
+        ("night", NotificationsRenderTests.Night),
+        ("pilot's night", SegmentedOneHueTests.Night),
+        ("tianwen's night", TianWenNight),
+    ];
+
     private sealed class FloatCtx : IMeasureContext<float>
     {
         public Size<float> MeasureText(ReadOnlySpan<char> text, float fontSize) => new(text.Length * 8f, 14f);
@@ -406,6 +439,65 @@ public class ConfirmStripTests
         var state = new ConfirmState();
         Should.Throw<ArgumentException>(() => Builder.ConfirmChoices(state, Dark, "q", [new ConfirmChoice("Only", ConfirmChoiceLook.Accent, () => { })]));
     }
+
+    // ---- ink ----
+
+    /// <summary>
+    /// The question and Cancel are read on what they stand on: at 4.5:1 on the strip's tint wherever the control ink reads that on the panel
+    /// the tint is mixed into, and under the pointer at 4.5:1 or as well as the control ink is there (some red nights have no ink of their
+    /// hue that reaches it). Both forms of the strip, which the width picks.
+    /// </summary>
+    [Theory]
+    [InlineData(Consequence.Destroys, 400f)]
+    [InlineData(Consequence.Hazard, 400f)]
+    [InlineData(Consequence.Destroys, 160f)]
+    [InlineData(Consequence.Hazard, 160f)]
+    public void The_question_and_Cancel_are_read_on_the_strip(Consequence consequence, float width)
+    {
+        foreach (var (name, palette) in Palettes)
+        {
+            var theme = new UiTheme { Palette = palette, Metrics = Dark.Metrics };
+            var state = new ConfirmState();
+            state.Ask();
+            var asking = Arrange(RowOf(Builder.ConfirmStrip(state, theme, open => Builder.Button("Goto", ButtonKind.Standard, open, theme),
+                "Goto the Sun?", "Go", () => { }, consequence)), width);
+            var tint = asking.Single(n => n.Node.DeclaredList is not null).Node.Background.ShouldNotBeNull();
+            var cancel = asking.Single(n => n.Node.Hit is HitResult.ListItemHit { Index: 1 }).Node;
+            var hover = cancel.HoverBackground.ShouldNotBeNull();
+
+            ShouldReadOnTint(InkOfText(cancel), tint, palette, name);
+            ShouldRead(InkOfText(cancel), hover, palette, name);
+            var question = asking.Select(n => n.Node).Where(n => n is Node.Leaf { Content: Content.Text { Value: not ("Go" or "Cancel" or "") } }).ToList();
+            question.ShouldNotBeEmpty(name);
+            foreach (var words in question) ShouldReadOnTint(InkOfText(words), tint, palette, name);
+        }
+    }
+
+    [Fact]
+    public void Cancel_of_a_choices_strip_is_read_on_its_fill()
+    {
+        foreach (var (name, palette) in Palettes)
+        {
+            var theme = new UiTheme { Palette = palette, Metrics = Dark.Metrics };
+            var state = new ConfirmState();
+            state.Ask();
+            var asking = Arrange(Builder.ConfirmChoices(state, theme, "Warm first?",
+                [new ConfirmChoice("Warm, then off", ConfirmChoiceLook.Accent, () => { }), new ConfirmChoice("Off now", ConfirmChoiceLook.Outlined, () => { })]), 600f);
+            var cancel = asking.Single(n => n.Node.Hit is HitResult.ListItemHit { Index: 2 }).Node;
+
+            ShouldRead(InkOfText(cancel), cancel.Background.ShouldNotBeNull(), palette, name);
+        }
+    }
+
+    private static RGBAColor32 InkOfText(Node node) => node.ShouldBeOfType<Node.Leaf>().Content.ShouldBeOfType<Content.Text>().Color;
+
+    private static void ShouldRead(RGBAColor32 ink, RGBAColor32 fill, UiPalette palette, string name)
+        => RGBAColor32.ContrastRatio(ink, fill).ShouldBeGreaterThanOrEqualTo(
+            MathF.Min(4.5f, RGBAColor32.ContrastRatio(palette.ControlText, fill)), $"{name}: {ink} on {fill}");
+
+    private static void ShouldReadOnTint(RGBAColor32 ink, RGBAColor32 tint, UiPalette palette, string name)
+        => RGBAColor32.ContrastRatio(ink, tint).ShouldBeGreaterThanOrEqualTo(
+            MathF.Min(4.5f, RGBAColor32.ContrastRatio(palette.ControlText, palette.PanelBg)), $"{name}: {ink} on {tint}");
 
     // ---- baselines ----
 

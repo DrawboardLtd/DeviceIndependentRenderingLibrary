@@ -394,11 +394,28 @@ public abstract partial record Node
     /// SWALLOWED: a disabled row that let the press through to the backdrop behind it would dismiss the
     /// panel, which is to say it would behave exactly like a working one. The list cursor steps over it.
     /// </para>
+    /// <para>
+    /// A themed control given a <c>disabledReason</c> (<c>Builder.Button</c>, <c>Chip</c>, <c>SplitButton</c>, <c>ToggleTile</c>,
+    /// a labelled <c>Switch</c>, a locked <c>Segmented</c>) is not dimmed by the painter: its style states the disabled ink, and
+    /// that ink is what is drawn.
+    /// </para>
+    /// <para>
+    /// A text field or editor inside it is drawn dimmed and is no field to the router: no press, Tab,
+    /// shortcut or request to be focused on opening gives it the keyboard, and one that had the keyboard
+    /// when it was disabled gives it up. A <see cref="Shortcut"/> anywhere inside it does not fire.
+    /// </para>
     /// </remarks>
     public string? DisabledReason { get; init; }
 
     /// <summary>Whether this node was declared disabled -- <see cref="DisabledReason"/> is stated.</summary>
     public bool IsDisabled => DisabledReason is not null;
+
+    /// <summary>
+    /// The node is disabled and what it holds is already in its disabled ink: a control whose style states one
+    /// (<see cref="ButtonStyle.DisabledInk"/> and its like). A painter draws that ink as it is. The derived styles choose it to read at 3:1
+    /// or more on the fill it stands on, and dimmed again as an ordinary disabled row's text is, it read at about 2:1.
+    /// </summary>
+    internal bool DisabledInkStated { get; init; }
 
     /// <summary>
     /// The scroll controller whose viewport is this node's arranged rect, set via
@@ -994,6 +1011,12 @@ public readonly record struct ArrangedNode<T>(Node Node, Rect<T> Bounds) where T
     /// twice over, arranges its label in that row instead. A painter draws no border for such a node, and keeps its
     /// fill and hover fill. An init-only property, so the constructor and Deconstruct are unchanged.</summary>
     public bool BorderDropped { get; init; }
+
+    /// <summary>True when the painter found this node disabled: by a <see cref="Node.DisabledReason"/> of its own or of
+    /// a node it stands in, which the flat list does not say of the node by itself. Set on the nodes a painter captured
+    /// (<see cref="IPixelWidget.CollectPaintedNodes"/>); an arrangement leaves it false. An init-only property, so the
+    /// constructor and Deconstruct are unchanged.</summary>
+    public bool IsDisabled { get; init; }
 
     /// <summary>The arranged lines of a <see cref="Node.Wrap"/> with <see cref="Node.Wrap.LineBar"/> set, kept behind ONE
     /// reference so every other arranged entry pays 8 bytes for the feature, not 16 (R1.6). Null otherwise. Init-only, so the

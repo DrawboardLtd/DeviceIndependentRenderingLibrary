@@ -69,6 +69,7 @@ public static partial class Builder
     private const float StripButtonPad = 10f;
     private const float StripIconSize = 14f;
     private const float StripTint = 0.18f;
+    private const float StripInkMinContrast = 4.5f;
     private const float ChoicesPad = 8f;
     private const float ChoicesGap = 8f;
     private const float ChoicesHeightScale = 52f / 28f;
@@ -134,8 +135,11 @@ public static partial class Builder
 
         var icon = Icon(consequence == Consequence.Destroys ? IconKind.Error : IconKind.Warning, StripIconSize, colour);
         var confirm = StripButton(state, theme, 0, confirmLabel, palette.InkOn(colour), colour, null, innerHeight, Confirm(state, onConfirm));
-        var cancel = StripButton(state, theme, 1, "Cancel", palette.DimText, null, null, innerHeight, state.Cancel);
-        var tint = RGBAColor32.Mix(palette.PanelBg, colour, StripTint);
+        // The control ink, never the dim one: that is made for a panel, and on the tint or under the pointer a dark palette takes it to 3 or
+        // 4:1. It is the body text except on a dim one-hue palette whose body text misses 4.5:1 on a control fill, where it is that hue at
+        // full brightness. That choice does not look at this strip, so the tint below gives way where the ink would not read on it.
+        var cancel = StripButton(state, theme, 1, "Cancel", palette.ControlText, null, null, innerHeight, state.Cancel);
+        var tint = StripGround(palette, colour);
 
         Node Chrome(Node strip) => strip.Pad(StripPad)
             .Bg(tint).Border(colour, 1f, metrics.ControlRadius).Radius(metrics.ControlRadius)
@@ -146,7 +150,7 @@ public static partial class Builder
         // Full form: the whole question counts in the natural width (WStarUpToContent), the gap after it is a Spacer. The row is as
         // tall as the strip was when it was fixed (button height less the pad and the 1-unit border either side), so the buttons
         // overflow it exactly as before.
-        var text = Text(question, fontSize, palette.BodyText, TextAlign.Near, TextAlign.Center);
+        var text = Text(question, fontSize, palette.ControlText, TextAlign.Near, TextAlign.Center);
         var rowFull = (width is null
                 ? HStack(icon, text, confirm, cancel)
                 : HStack(icon, text.WStarUpToContent(), Spacer().WStar(), confirm, cancel).WStar())
@@ -154,7 +158,7 @@ public static partial class Builder
 
         // Narrow form: the question on its own lines above the buttons, which wrap rather than run past the room. The swap happens
         // on this inner row, so the strip around it (edge, tint, hit, list) is one node in both forms and grows to the narrow row.
-        var words = WrappedWords.Build(question, fontSize, palette.BodyText, NarrowQuestionLines);
+        var words = WrappedWords.Build(question, fontSize, palette.ControlText, NarrowQuestionLines);
         var buttons = HStack(Spacer().WStar(), WrapH(confirm, cancel).WithGap(StripGap).WithLineGap(StripGap).WAuto()).WStar();
         var rowNarrow = VStack(HStack(icon, words).WithGap(StripGap).CrossCenter().WStar(), buttons).WithGap(StripGap).WStar();
 
@@ -208,7 +212,7 @@ public static partial class Builder
             buttons[i] = StripButton(state, theme, i, choice.Label, ink, fill, edge, buttonHeight, Confirm(state, choice.OnChoose));
         }
 
-        buttons[^1] = StripButton(state, theme, choices.Length, "Cancel", palette.BodyText, palette.PanelBg, palette.SeparatorStrong, buttonHeight, state.Cancel);
+        buttons[^1] = StripButton(state, theme, choices.Length, "Cancel", palette.ControlText, palette.PanelBg, palette.SeparatorStrong, buttonHeight, state.Cancel);
         for (var i = 0; i < buttons.Length; i++) parts[i + 2] = buttons[i];
 
         Node Chrome(Node strip) => strip.Pad(ChoicesPad).WStar()
@@ -222,6 +226,19 @@ public static partial class Builder
         var row = HStack(Spacer().WStar(), WrapH(buttons).WithGap(ChoicesGap).WithLineGap(ChoicesGap).WAuto()).WStar();
         var narrow = Chrome(VStack(words, row).WithGap(ChoicesGap));
         return Modal(Spacer(), full.OrWhenNarrow(narrow), state.Cancel).WStar();
+    }
+
+    // The asking strip's tint, backed off in tenths towards the panel while the control ink misses 4.5:1 on it: a red night whose
+    // ink is already at full brightness reads 4.4:1 on the whole tint, and the edge and the icon still say which colour is asking.
+    private static RGBAColor32 StripGround(UiPalette palette, RGBAColor32 colour)
+    {
+        var tint = RGBAColor32.Mix(palette.PanelBg, colour, StripTint);
+        for (var step = 9; step >= 0 && RGBAColor32.ContrastRatio(palette.ControlText, tint) < StripInkMinContrast; step--)
+        {
+            tint = RGBAColor32.Mix(palette.PanelBg, colour, StripTint * step / 10f);
+        }
+
+        return tint;
     }
 
     private static RGBAColor32 ConsequenceColour(UiPalette palette, Consequence consequence)

@@ -37,6 +37,65 @@ namespace DIR.Lib.Tests
         }
 
         [Fact]
+        public void ANodeThatBecomesDisabledDamagesWhatItHolds()
+        {
+            // The label is dimmed and declares nothing itself: the row it stands in, one node up, was disabled.
+            static Layout.ArrangedNode<float> At(Layout.Node node, float y, int depth)
+                => new(node, new Rect<float>(0, y, 100, 20)) { Depth = depth };
+            Layout.Node Label() => Layout.Builder.Text("Gain", 14f, Lit);
+            Layout.ArrangedNode<float>[] Frame(bool disabled)
+            {
+                var row = Layout.Builder.HStack(Label());
+                return
+                [
+                    At(disabled ? row.Disabled("Not while a run is on") : row, 0, 0), At(Label(), 0, 1),
+                    At(row, 40, 0), At(Label(), 40, 1),
+                ];
+            }
+
+            var damage = new List<Rect<float>>();
+            LayoutDamage.Compute(Frame(disabled: false), Frame(disabled: true), null, null, null, damage);
+            damage.ShouldBe([new Rect<float>(0, 0, 100, 20)], "the row and its label share one rect here, and the row under them is as it was");
+
+            damage.Clear();
+            LayoutDamage.Compute(Frame(disabled: true), Frame(disabled: true), null, null, null, damage);
+            damage.ShouldBeEmpty();
+        }
+
+        [Fact]
+        public void ADisabledNodeOfANestedPaintDoesNotDisableTheOuterNodesAfterIt()
+        {
+            // As a painter captures it: a Fill leaf at depth 1 paints its own layout, whose disabled root (marked, depth 0)
+            // is appended before the outer tree goes on at depth 1.
+            static Layout.ArrangedNode<float> At(Layout.Node node, float y, int depth, bool marked = false)
+                => new(node, new Rect<float>(0, y, 100, 20)) { Depth = depth, IsDisabled = marked };
+            Layout.Node Label() => Layout.Builder.Text("Gain", 14f, Lit);
+            Layout.ArrangedNode<float>[] Frame(bool outerDisabled) =>
+            [
+                At(Layout.Builder.VStack(), 0, 0),
+                At(Layout.Builder.Fill(key: "pane"), 0, 1),
+                At(Layout.Builder.HStack().Disabled("Not while a run is on"), 0, 0, marked: true),
+                At(outerDisabled ? Label().Disabled("Not connected") : Label(), 40, 1, marked: outerDisabled),
+            ];
+
+            var damage = new List<Rect<float>>();
+            LayoutDamage.Compute(Frame(outerDisabled: false), Frame(outerDisabled: true), null, null, null, damage);
+
+            damage.ShouldBe([new Rect<float>(0, 40, 100, 20)], "the outer label was enabled until it got its own reason");
+        }
+
+        [Fact]
+        public void ANodeAPainterMarkedAsDisabledSignsAsOne()
+        {
+            var label = new Layout.ArrangedNode<float>(Hoverable(0, 0, 100, 20).Node, new Rect<float>(0, 0, 100, 20));
+            LayoutDamage.Signature(label, (10f, 10f)).Background.ShouldBe(Lit, "premise: it lights under the pointer");
+
+            var marked = LayoutDamage.Signature(label with { IsDisabled = true }, (10f, 10f));
+            marked.Background.ShouldBe(Plain, "and no node of a disabled row does");
+            marked.Disabled.ShouldBeTrue();
+        }
+
+        [Fact]
         public void AnIdenticalFrameHasNoDamage()
         {
             // The case that has to be exactly zero, because it is the steady state: a frame drawn for

@@ -424,4 +424,154 @@ public class LayoutButtonGroupTests
         Segments(group).Length.ShouldBe(3);
         Segments(group).ShouldAllBe(c => c.Width.Kind == Layout.SizeKind.Star);
     }
+
+    // ---- SelectedEdge ----
+    // For a palette that says "chosen" with an outline: a red night one, where a wash of the accent leaves no ink that reads on it.
+
+    private static readonly RGBAColor32 Edge = new(0xff, 0x6a, 0x00, 0xff);
+
+    public enum Shape { Plain, Rounded, Inset, FixedWidth, Widest }
+
+    private static Layout.ButtonGroupStyle Shaped(Shape shape) => shape switch
+    {
+        Shape.Rounded => Style with { CornerRadius = 4f },
+        Shape.Inset => Style with { InsetFraction = 0.6f, CornerRadius = 4f },
+        Shape.FixedWidth => Style with { SegmentWidth = 90f },
+        Shape.Widest => Equal(5f),
+        _ => Style,
+    };
+
+    private static Layout.Node GroupOf(Shape shape, Side chosen, RGBAColor32? edge, float width = 1f)
+        => Layout.Builder.ButtonGroup<Side>(Options(), chosen, _ => { }, Shaped(shape) with { SelectedEdge = edge, SelectedEdgeWidth = width });
+
+    // Where every word lies, and every press area. Two lists, since a plain segment is its word and its press area in one node, and an
+    // outlined one is two nodes in one place. A group with a width of its own stands beside a spacer, so that one that grew would show.
+    private static (Rect<T>[] Words, Rect<T>[] Presses) Places<T>(Shape shape, Side chosen, RGBAColor32? edge, Rect<T> room, Layout.IMeasureContext<T> ctx, float width = 1f)
+        where T : System.Numerics.INumber<T>
+    {
+        var group = GroupOf(shape, chosen, edge, width);
+        var arranged = Layout.Engine.Arrange(
+            shape is Shape.FixedWidth or Shape.Widest ? Layout.Builder.HStack(group, Layout.Builder.Spacer().WStar()) : group, room, ctx);
+        return ([.. arranged.Where(n => n.Node is Layout.Node.Leaf { Content: Layout.Content.Text }).Select(n => n.Bounds)],
+            [.. arranged.Where(n => n.Node.Hit is not null).Select(n => n.Bounds)]);
+    }
+
+    private static void TheEdgeShouldMoveNothing<T>(Shape shape, Side chosen, Rect<T> room, Layout.IMeasureContext<T> ctx, float width = 1f)
+        where T : System.Numerics.INumber<T>
+    {
+        var plain = Places(shape, chosen, null, room, ctx);
+        var edged = Places(shape, chosen, Edge, room, ctx, width);
+
+        plain.Words.Count(static word => word.Width > T.Zero).ShouldBe(3, $"premise: every word has some width, {shape}");
+        plain.Presses.Length.ShouldBe(3, $"premise: every segment takes a press, {shape}");
+        edged.Words.ShouldBe(plain.Words, $"the words, {shape}, {chosen}, an edge of {width}");
+        edged.Presses.ShouldBe(plain.Presses, $"the press areas, {shape}, {chosen}, an edge of {width}");
+    }
+
+    [Theory]
+    [InlineData(Shape.Plain)]
+    [InlineData(Shape.Rounded)]
+    [InlineData(Shape.Inset)]
+    [InlineData(Shape.FixedWidth)]
+    [InlineData(Shape.Widest)]
+    public void TheEdgeIsRoundTheChosenSegmentsFillAndNoOther(Shape shape)
+    {
+        foreach (var chosen in new[] { Side.Mount, Side.Profile, Side.Neither })
+        {
+            var arranged = Layout.Engine.Arrange(GroupOf(shape, chosen, Edge), new Rect<float>(0, 0, 300f, 30f), new EqFloatCtx());
+
+            var ring = arranged.Where(n => n.Node.BorderStyle is { Width: > 0f }).ShouldHaveSingleItem($"{shape}, {chosen}");
+            var border = ring.Node.BorderStyle.ShouldNotBeNull();
+            border.Color.ShouldBe(Edge);
+            border.Radius.ShouldBe(Shaped(shape).CornerRadius, "it follows the fill's corners");
+            ring.Bounds.ShouldBe(arranged.Where(n => n.Node.Background == Selected).ShouldHaveSingleItem().Bounds, $"{shape}, {chosen}");
+        }
+    }
+
+    [Theory]
+    [InlineData(Shape.Plain)]
+    [InlineData(Shape.Rounded)]
+    [InlineData(Shape.Inset)]
+    [InlineData(Shape.FixedWidth)]
+    [InlineData(Shape.Widest)]
+    public void AnEdgeMovesNoWordAndNoPressArea(Shape shape)
+    {
+        foreach (var chosen in new[] { Side.Mount, Side.Profile, Side.Neither })
+        {
+            TheEdgeShouldMoveNothing(shape, chosen, new Rect<float>(0, 0, 400f, 30f), new EqFloatCtx());
+            TheEdgeShouldMoveNothing(shape, chosen, new Rect<float>(0, 0, 400f, 30f), new EqFloatCtx(), width: 2f);
+        }
+    }
+
+    // A themed button has an edge of one unit too. A group that stands among such buttons takes a wider one, so its choice differs from them in form.
+    [Fact]
+    public void TheEdgeIsOneUnitWideUnlessTheStyleSaysOtherwise()
+    {
+        static float EdgeWidth(Layout.ButtonGroupStyle style) => Layout.Engine.Arrange(
+                Layout.Builder.ButtonGroup<Side>(Options(), Side.Profile, _ => { }, style with { SelectedEdge = Edge }),
+                new Rect<float>(0, 0, 300f, 30f), new EqFloatCtx())
+            .Where(n => n.Node.BorderStyle is not null).ShouldHaveSingleItem().Node.BorderStyle.ShouldNotBeNull().Width;
+
+        EdgeWidth(Style).ShouldBe(1f);
+        EdgeWidth(Style with { SelectedEdgeWidth = 2f }).ShouldBe(2f);
+    }
+
+    // A border takes a column a side on a cell grid, so a word would lose two and be cut. The fill and the ink say it there.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void ACellGridDrawsNoEdgeAndItsWordsKeepTheirColumns(int rows)
+    {
+        foreach (var shape in Enum.GetValues<Shape>())
+        {
+            var room = new Rect<int>(0, 0, 60, rows);
+            Layout.Engine.Arrange(GroupOf(shape, Side.Profile, Edge), room, new CellGridCtx())
+                .ShouldNotContain(n => n.Node.BorderStyle != null, $"{shape}");
+            TheEdgeShouldMoveNothing(shape, Side.Profile, room, new CellGridCtx());
+        }
+    }
+
+    private sealed class CellGridCtx : Layout.IMeasureContext<int>
+    {
+        public bool IsCellGrid => true;
+        public Layout.Size<int> MeasureText(ReadOnlySpan<char> text, float fontSize) => new(text.Length, 1);
+        public int ToSurface(float designUnits) => (int)MathF.Round(designUnits);
+        public int ToSurfaceX(float designUnits) => (int)MathF.Round(designUnits / 8f);
+        public int ToSurfaceY(float designUnits) => (int)MathF.Round(designUnits / 16f);
+    }
+
+    [Fact]
+    public void AGroupThatStatesNoEdgeBuildsTheTreeItAlwaysDid()
+    {
+        var chosen = Segments(Layout.Builder.ButtonGroup<Side>(Options(), Side.Mount, _ => { }, Style))[0];
+
+        chosen.ShouldBeOfType<Layout.Node.Leaf>().BorderStyle.ShouldBeNull();
+    }
+
+    // The one choice with consequences is tinted by its option. Chosen, it is still the chosen one.
+    [Fact]
+    public void AChosenOptionWithAFillOfItsOwnGetsTheEdgeToo()
+    {
+        var warning = new RGBAColor32(0xa0, 0x30, 0x30, 0xff);
+        Layout.ButtonGroupOption<Side>[] options = [new(Side.Mount, "On"), new(Side.Profile, "Off") { Fill = warning }];
+
+        var arranged = Layout.Engine.Arrange(
+            Layout.Builder.ButtonGroup<Side>(options, Side.Profile, _ => { }, Style with { SelectedEdge = Edge }),
+            new Rect<float>(0, 0, 300f, 30f), new EqFloatCtx());
+
+        arranged.Where(n => n.Node.BorderStyle is { Width: > 0f }).ShouldHaveSingleItem().Bounds
+            .ShouldBe(arranged.Where(n => n.Node.Background == warning).ShouldHaveSingleItem().Bounds);
+    }
+
+    [Fact]
+    public void AnEdgedSegmentStillTakesItsPressAndTheOthersStillAct()
+    {
+        Side? chosen = null;
+        var (_, regions) = Paint(Layout.Builder.ButtonGroup<Side>(Options(), Side.Mount, v => chosen = v, Style with { SelectedEdge = Edge }));
+
+        regions.Length.ShouldBe(3);
+        regions[0].OnClick.ShouldBeNull("choosing what is already chosen has nothing to do");
+        regions[1].OnClick.ShouldNotBeNull()(default);
+        chosen.ShouldBe(Side.Profile);
+    }
 }

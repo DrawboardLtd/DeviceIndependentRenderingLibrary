@@ -11,7 +11,7 @@ public enum BusyPhase
     Busy,
     /// <summary>Stop was pressed and the task has not let go yet: the segment is folded away.</summary>
     Stopping,
-    /// <summary>Finished: a tick and the done label in Success, with the result beside it.</summary>
+    /// <summary>Finished: a tick and the done label in Success (moved toward the control ink where the button's fill needs it), with the result beside it.</summary>
     Done,
     /// <summary>Failed: the button rests again and the reason is beside it in Error.</summary>
     Failed,
@@ -73,6 +73,7 @@ public static partial class Builder
     private const float BusyEstimateGap = 10f;
     private const float BusyEstimateScale = 12f / 14f;
     private const float BusyStopHover = 0.28f;
+    private const float BusyMarkMinContrast = 3f;
 
     /// <summary>The 11.113 signature, kept for binary compatibility: a fixed <paramref name="width"/>. Use the overload with a nullable width.</summary>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
@@ -87,7 +88,8 @@ public static partial class Builder
     /// A button for a long-running task, from the theme's roles alone. At rest it is a Standard button that calls
     /// <paramref name="onStart"/>. Busy, the busy part keeps the rest button's place and exact size (<paramref name="width"/> design
     /// units, the same at every state), shows a spinner (the accent arc over a <see cref="UiPalette.SeparatorStrong"/> ring) before
-    /// <paramref name="busyLabel"/> in <see cref="UiPalette.DimText"/>, and takes no press. When the task can be stopped
+    /// <paramref name="busyLabel"/> in <see cref="UiPalette.DimText"/> (moved toward the Standard button's ink where that is under 4.5:1
+    /// on the button's fill, as in the red night palettes), and takes no press. When the task can be stopped
     /// (<paramref name="onStop"/> is not null) a Stop segment grows out of its LEFT edge, joined to it by a hairline inside one
     /// rounded edge, neutral at rest and Error on hover, its press calling <paramref name="onStop"/>. Growing left means the pointer
     /// that pressed the button is still over the busy part, so a double-click cannot stop what it just started.
@@ -121,6 +123,7 @@ public static partial class Builder
         var fontSize = metrics.BaseFontSize;
         var radius = standard.Radius;
         var edgeColour = standard.Edge ?? palette.SeparatorStrong;
+        var ground = standard.RestFill ?? palette.PanelBg;
 
         // No width given: every state is laid over one sizer that holds the widest state's content, so the engine measures it.
         // The sizer text is empty and carries the measure in WidthSample, so no host paints it; its marks are empty boxes: it takes room and paints and hits nothing.
@@ -155,7 +158,8 @@ public static partial class Builder
 
             case BusyPhase.Done:
             {
-                var part = HStack(Icon(IconKind.Check, fontSize, palette.Success), Text(doneLabel, fontSize, palette.Success, TextAlign.Near, TextAlign.Center))
+                var doneInk = ControlStyles.WordsOn(standard.Ink, palette.Success, ground);
+                var part = HStack(Icon(IconKind.Check, fontSize, doneInk), Text(doneLabel, fontSize, doneInk, TextAlign.Near, TextAlign.Center))
                     .WithGap(BusyGap).CrossCenter().Pad(standard.PaddingX, 0f).HFixed(height).Radius(radius);
                 if (width is { } doneWidth) part = part.WFixed(doneWidth);
                 if (standard.RestFill is { } fill) part = part.Bg(fill);
@@ -165,7 +169,8 @@ public static partial class Builder
         }
 
         var stopping = state.Phase == BusyPhase.Stopping;
-        var busyPart = HStack(Spinner(theme, BusySpinnerSize, stopping), Text(stopping ? stoppingLabel : busyLabel, fontSize, palette.DimText, TextAlign.Near, TextAlign.Center))
+        var busyInk = ControlStyles.WordsOn(standard.Ink, palette.DimText, ground);
+        var busyPart = HStack(Spinner(theme, BusySpinnerSize, stopping), Text(stopping ? stoppingLabel : busyLabel, fontSize, busyInk, TextAlign.Near, TextAlign.Center))
             .WithGap(BusyGap).CrossCenter().Pad(standard.PaddingX, 0f).HFixed(height)
             // A press on the busy part is swallowed and starts nothing.
             .Clickable(new HitResult.ChromeHit(), null, CursorKind.Default);
@@ -176,12 +181,18 @@ public static partial class Builder
         if (onStop is not null && !stopping)
         {
             // The square itself turns Error while the pointer is over the segment (DSN-1 busy's "Hover on Stop").
-            var square = Spacer().WFixed(BusyStopSquare).HFixed(BusyStopSquare).Bg(palette.BodyText).BgHoverWithHit(palette.Error).Radius(2f);
+            // Each colour is kept where it reads 3:1 on what the square stands on, else moved toward the button's own ink only until it
+            // does: a host may restyle the button with a fill of the other lightness.
+            var hoverFill = RGBAColor32.Mix(standard.RestFill ?? palette.HeaderBg, palette.Error, BusyStopHover);
+            RGBAColor32 Mark(RGBAColor32 colour, RGBAColor32 fill)
+                => ControlStyles.StepUntil(standard.Ink, colour, BusyMarkMinContrast, fill);
+            var square = Spacer().WFixed(BusyStopSquare).HFixed(BusyStopSquare)
+                .Bg(Mark(palette.BodyText, ground)).BgHoverWithHit(Mark(palette.Error, hoverFill)).Radius(2f);
             var stopId = stopHit ?? new HitResult.ButtonHit((hit is HitResult.ButtonHit own ? own.Action : label) + "/stop");
             var stop = HStack(Spacer().WStar(), square, Spacer().WStar()).CrossCenter()
                 .WFixed(BusyStopWidth).HFixed(height).Radius(radius)
                 .Clickable(stopId, _ => onStop())
-                .BgHover(RGBAColor32.Mix(standard.RestFill ?? palette.HeaderBg, palette.Error, BusyStopHover))
+                .BgHover(hoverFill)
                 .WithFocusRing(palette.Focus, metrics.FocusRingWidth, metrics.FocusRingGap)
                 .WithTooltip(stopTooltip ?? "Stop")
                 .WithCursor(CursorKind.Pointer);
