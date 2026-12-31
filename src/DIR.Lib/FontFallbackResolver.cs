@@ -18,6 +18,11 @@ namespace DIR.Lib;
 /// the primary covers it, because a text face carrying a pictograph outline is not a reason to prefer
 /// it -- see <see cref="TryResolveFont"/>.</para>
 ///
+/// <para>Faces are the process's shared ones (<see cref="OpenTypeFont.LoadSharedById(string)"/>): a font file is
+/// mapped and opened once, whoever looks a character up in it or draws it. So the file stays mapped while the process
+/// runs: on Windows it cannot be overwritten in place (it can be deleted or renamed away and written anew), and on
+/// Linux and macOS a file cut short under a running process ends it. A host replaces a font by a new file.</para>
+///
 /// <para>Renderer-agnostic: <see cref="CoverageRuns(ReadOnlySpan{char}, List{FontRun})"/> is pure; the <see cref="Measure{TSurface}(Renderer{TSurface}, string, float)"/>/
 /// <see cref="Draw"/>/<see cref="FitEllipsis"/> helpers are generic over the backend's
 /// <see cref="Renderer{TSurface}"/>. Caches are concurrent; intended for render-thread UI text.</para>
@@ -163,6 +168,9 @@ public sealed class FontFallbackResolver
     /// vanishing, which is right for drawing but hides the miss from the caller. Ask here when
     /// the answer changes what you draw — substituting an ASCII spelling for a symbol the
     /// machine has no face for, say.</para>
+    ///
+    /// <para>A control character is asked of the primary alone, so a tab beside a character past
+    /// ASCII loads no other face.</para>
     /// </summary>
     public string? TryResolveFont(Rune rune)
     {
@@ -186,7 +194,10 @@ public sealed class FontFallbackResolver
         {
             chosen = _primaryFontPath;
         }
-        else
+        // A control character is not text to draw, so no fallback is read for one. Most faces have no glyph for it (a few,
+        // Batang among them, map a tab to a visible one), so looking for one read every fallback from disk, tens of megabytes
+        // for a script's. Drawing names the primary for it, as for any character that no face covers.
+        else if (!Rune.IsControl(rune))
         {
             foreach (var fb in _fallbackPaths)
             {
@@ -197,7 +208,7 @@ public sealed class FontFallbackResolver
         return chosen;
     }
 
-    /// <summary>True if any available face covers <paramref name="rune"/>.</summary>
+    /// <summary>True if any available face covers <paramref name="rune"/>; of a control character only the primary is asked.</summary>
     public bool CanRender(Rune rune) => TryResolveFont(rune) is not null;
 
     /// <summary>
@@ -279,7 +290,8 @@ public sealed class FontFallbackResolver
     /// <summary>
     /// Split <paramref name="text"/> into consecutive runs that each render with one font: the
     /// primary where it covers the codepoint, else the first fallback that does, else the primary
-    /// (so the glyph degrades to <c>.notdef</c> rather than vanishing).
+    /// (so the glyph degrades to <c>.notdef</c> rather than vanishing). A control character is always
+    /// the primary's.
     /// </summary>
     public List<(string Text, string FontPath)> CoverageRuns(string text)
     {
@@ -307,11 +319,9 @@ public sealed class FontFallbackResolver
     {
         try
         {
-            // Fallback fonts are named by FontFaceId, so a '#N' suffix picks a face out of a
-            // collection — without this a .ttc fallback would silently always be face 0.
-            return FontFaceId.TryParse(fontId, out var path, out var faceIndex) && !File.Exists(fontId)
-                ? OpenTypeFont.LoadFromFile(path, faceIndex)
-                : OpenTypeFont.LoadFromFile(fontId);
+            // Fallback fonts are named by FontFaceId, and LoadSharedById reads the '#N' suffix that picks a face out
+            // of a collection, so a .ttc fallback is not silently always face 0.
+            return OpenTypeFont.LoadSharedById(fontId);
         }
         catch (Exception ex)
         {

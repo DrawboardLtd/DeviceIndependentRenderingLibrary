@@ -9,6 +9,95 @@ this file disagrees with. Bump it there and add the entry here, in the same comm
 Breaking changes carry their migration steps in [MIGRATION.md](MIGRATION.md); this file says what
 changed and why.
 
+## 14.17
+
+Letters stored on disk are made anew once in a host that takes SharpAstro.Fonts 3.11 or 3.12. No API change.
+
+- **`SdfGlyphDiskCache` writes format 9 when the SharpAstro.Fonts it runs with is 3.11.** Since that version a
+  TrueType letter stands where its left side bearing puts it, and a letter stored before keeps its old place: the bullet of
+  Windows' Symbol 0.05 em too far left, and the pieces of its large brackets beside one another. An older file reads as
+  empty and is written anew, so each letter is made once more on its first use.
+- **It writes format 10 when that library is 3.12 or newer.** Since that version a part of a composite glyph that is turned by a quarter is turned the
+  right way. A stored one is turned the other way and stands beside its place: the arrows up and down and the pointing hands of Wingdings, and 60 signs
+  of Wingdings 3.
+- A host that stays with an older SharpAstro.Fonts keeps format 8 and its files. This package still asks for 3.7.
+- A `.sdfg` baked for a host that only reads it must be baked again when that host moves to 3.11 or 3.12.
+
+## 14.16
+
+`SdfFontAtlas` can be asked whether a glyph's picture is already there. Additive (closes SharpAstro/DIR.Lib#462).
+
+- `HasGlyph` (by rune) and `HasGlyphByGid` (by glyph id or Type1 name) answer true for a glyph in a page or recorded
+  blank, whether it was made here or read from the `.sdfg` disk cache, and false for one missing, queued, refused or
+  recycled.
+- Asking never makes or queues a picture, on a synchronous atlas too, where `GetGlyph` with `rasterizeOnMiss: false`
+  still does. WebGl.Renderer needs it to spread the pictures of new characters over frames without holding back the
+  glyphs it did not fetch itself (a pre-baked `.sdfg`, `PrimeFonts` or a direct atlas call).
+
+## 14.15
+
+The first Chinese character costs a few MB of memory, not about 45. Additive (closes SharpAstro/DIR.Lib#456).
+
+- `FontFallbackResolver` and `SceneFonts` take their faces from the shared ones of SharpAstro.Fonts
+  (`OpenTypeFont.LoadSharedById`), so a font file is mapped and opened once in a process, whoever looks a character up in
+  it or draws it. Before, each of them and the rasterizer read the whole file into memory.
+- Measured (managed heap, one `U+4E2D` in `msyh.ttc`, 19.7 MB, with DejaVu Sans as primary): 21.1 MB after the lookup and
+  41.4 MB after drawing it before; 0.66 MB and 0.70 MB now. The drawn pixels are the same to the byte.
+- A mapped file stays mapped while the process runs. A host that rewrites a font in place must instead write a new file:
+  on Windows the old one cannot be overwritten (it can be deleted or renamed away and written anew), and on Linux and
+  macOS a file cut short under a running process ends it.
+- Takes SharpAstro.Fonts and SharpAstro.Fonts.Shaping 3.7, so a consumer that pins SharpAstro.Fonts below 3.7 moves its
+  pin.
+
+## 14.14
+
+Chinese and Japanese lines wrap between their characters. Additive (SharpAstro/DIR.Lib#457).
+
+- A line of these scripts may now break before or after a character of theirs in the layout's Markdown paragraph (and so in its lists,
+  quotes and table cells), the tooltip's paragraph, and the wrapped text of notifications and confirm strips, on pixels and on cells.
+  Until now a whole sentence was one word, so it ran out of its box or was cut with an ellipsis. No line begins with a mark that closes
+  or goes on with what is before it (a slash, a hyphen and a wave dash included), none ends with a mark that opens what comes after, and a straight quote is parted from neither side. Hangul is not affected, since Korean puts
+  spaces between its words.
+- **`DIR.Lib.UnspacedText`** is the rule as a public class (`In`, `Pieces`, `MayBreak`) for a view that wraps its own text.
+- A sentence of these scripts is now several text leaves of up to about four characters each, where it was one. A test that looks for
+  the whole sentence in one leaf needs to join them.
+- Text without these scripts is laid out as before.
+- A selection measures each run with the fallback resolver and emoji face it was drawn with (`SelectableTextRegion.FontFallback` and
+  `EmojiFontPath`, init-only). Before, a character the run's own face lacks was measured as its missing glyph, so a copy of wrapped
+  Chinese had spaces inside it and a drag did not land on the glyphs; a selectable "🗼 Ask" also got a highlight shorter than its text.
+
+## 14.13
+
+Text is measured without waiting for the pixels of its glyphs. Additive (SharpAstro/SdlVulkan.Renderer#256).
+
+- **`SdfFontAtlas.MeasureGlyph`** and `MeasureGlyphByGid` say how big a glyph is at the atlas's raster size and how far it moves the
+  pen, the same to the bit as its `GlyphInfo` once it is in the atlas, in microseconds. A renderer had that only from `GetGlyph`, which
+  makes the pixels first: 8 ms on the render thread for every Chinese character it had not shown yet, so an answer with 40 of them held
+  pilot's window for a third of a second.
+- A measured glyph that the atlas lacks is put in line for the background. A synchronous host has none, so there it waits for the draw.
+- **A glyph that a draw misses goes ahead of those that were only measured**, and `PreRasterizeBatch` takes one that waits out of the line. A
+  long text is measured whole and shown in part. A conversation of 1,200 different Chinese characters, opened at its end, held pilot's chat page
+  for 18 s on a busy laptop. Now what shows is there after 1.2 s and the rest after 6.5 (medians of seven runs); first come, first served
+  left the reader gaps for 4.5 s.
+- A glyph given up after three failed attempts keeps the advance it was measured with, so the text after it stays where it is.
+- Glyphs made one at a time, for a measure or a draw that missed one, take at most half the cores. `PreRasterizeBatch` takes all of them, as
+  before.
+- Takes `SharpAstro.Fonts` 3.6.
+
+## 14.12
+
+A tab costs no font. No API change (the first box of #456).
+
+- **`FontFallbackResolver` asks the primary alone for a control character.** A control character is not text to draw, and most faces
+  have no glyph for one, so a tab in a text with any character past ASCII was looked for in every face of the chain, and each was read
+  whole from disk. In pilot, whose chain ends in the machine's Chinese, Japanese and Korean faces, one tab in a tool's output cost 85
+  MB and 52 ms with no such text on the screen. A line of ASCII alone was spared until a narrow column cut it: the ellipsis is past
+  ASCII.
+- Drawings are as they were: the primary draws a control character, as it draws any character that no face covers. The one exception is a
+  chain with a fallback that maps a control character to a glyph, drawn or empty: that character is the primary's now too. Some
+  faces map the carriage return, NUL or delete to an empty glyph, and a few (Batang and New Gulim among them) map a tab or an
+  escape to a visible one, which is no longer drawn.
+
 ## 14.11
 
 A colour glyph in a night tint keeps its outline. No API change: it is `SharpAstro.Fonts` 3.5 (SharpAstro/Fonts.Lib#59).

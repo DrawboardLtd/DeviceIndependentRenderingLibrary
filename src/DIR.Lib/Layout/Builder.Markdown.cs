@@ -127,6 +127,10 @@ public static partial class Builder
     /// comma never wraps away from its word.
     /// </para>
     /// <para>
+    /// Chinese and Japanese put no space between words, so a word holding their characters is cut where
+    /// <see cref="UnspacedText"/> says a line may break, each piece a leaf of its own with its part's colour, face and link.
+    /// </para>
+    /// <para>
     /// Code is not re-wrapped: a fenced block's line is a line, cut where it does not fit, as a terminal would show it.
     /// Math is its Unicode rendering, inline and as a block; images are their alt text.
     /// </para>
@@ -273,7 +277,14 @@ public static partial class Builder
                 // The space after a word is its own, measured in its font, rather than the wrap's gap: a gap is in
                 // design units, and on a cell surface a fraction of a cell rounds to none, running the words together.
                 parts[^1] = parts[^1] with { Text = parts[^1].Text + " " };
-                words.Add(MarkdownWord(parts, size, style));
+                if (HoldsUnspaced(parts))
+                {
+                    AddUnspacedWord(parts, size, style, words);
+                }
+                else
+                {
+                    words.Add(MarkdownWord(parts, size, style));
+                }
                 parts.Clear();
             }
         }
@@ -310,6 +321,51 @@ public static partial class Builder
         }
         EndLine();
         return lines.Count == 1 ? lines[0] : VStack([.. lines]).WithGap(size * 0.2f);
+    }
+
+    private static bool HoldsUnspaced(List<MarkdownRun> parts)
+    {
+        foreach (var part in parts)
+        {
+            if (UnspacedText.In(part.Text))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // A word of Chinese or Japanese (often a whole sentence) is cut into the pieces a line may break between, taken over the
+    // whole word so that styling moves no break: a piece that runs from one part into the next (a comma after a code span, a
+    // bracket before bold text) is one unit of those parts, each with its own colour, link and face.
+    private static void AddUnspacedWord(List<MarkdownRun> parts, float size, MarkdownStyle style, List<Node> words)
+    {
+        var word = new StringBuilder();
+        foreach (var part in parts)
+        {
+            word.Append(part.Text);
+        }
+        var unit = new List<MarkdownRun>();
+        var at = 0;
+        var used = 0;
+        foreach (var piece in UnspacedText.Pieces(word.ToString()))
+        {
+            for (var left = piece.Length; left > 0;)
+            {
+                var part = parts[at];
+                var take = Math.Min(left, part.Text.Length - used);
+                unit.Add(part with { Text = part.Text.Substring(used, take) });
+                left -= take;
+                used += take;
+                if (used == part.Text.Length)
+                {
+                    at++;
+                    used = 0;
+                }
+            }
+            words.Add(MarkdownWord(unit, size, style));
+            unit.Clear();
+        }
     }
 
     private static Node MarkdownWord(List<MarkdownRun> parts, float size, MarkdownStyle style)
